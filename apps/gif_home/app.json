@@ -1,8 +1,9 @@
 {
   "id": "gif_home",
   "title": "TJM GIF Home",
-  "description": "Animated home-screen GIF widget with built-in animations and phone uploads via QR code.",
-  "version": "0.3.1",
+  "description": "Animated BMW home widget with a local phone GIF library, groups and playlists.",
+  "version": "0.4.0",
+  "maxDiskUsage": 125829120,
   "vendor": "TJM",
   "loggingId": "OB18",
   "iconGlyph": "GIF",
@@ -61,24 +62,24 @@
       "title": "TJM GIF Home",
       "buttons": [
         [
-          "BTN_SOURCE",
-          "Switch GIF"
-        ],
-        [
-          "BTN_PHONE",
-          "Phone upload"
+          "BTN_PAGE",
+          "Page"
         ],
         [
           "BTN_NEXT",
-          "Next IP"
+          "Next item / IP"
         ],
         [
-          "BTN_RELOAD",
-          "Reload GIF"
+          "BTN_SELECT",
+          "Select"
         ],
         [
-          "BTN_HELP",
-          "Widget setup"
+          "BTN_PHONE",
+          "Phone"
+        ],
+        [
+          "BTN_DIAG",
+          "Diagnostics"
         ],
         [
           "BTN_SETTINGS",
@@ -106,6 +107,7 @@
     },
     {
       "key": "source",
+      "hidden": true,
       "label": "Animation",
       "type": "choice",
       "default": "auto",
@@ -201,7 +203,7 @@
       "key": "widgetTone",
       "label": "Home widget brightness",
       "type": "choice",
-      "default": "balanced",
+      "default": "neutral",
       "options": [
         [
           "original",
@@ -209,16 +211,21 @@
         ],
         [
           "balanced",
-          "Brighter, compensate edges"
+          "Legacy brightness compensation"
         ],
         [
           "strong",
-          "Strong edge compensation"
+          "Extended edge compensation"
+        ],
+        [
+          "neutral",
+          "Original colours, native background off"
         ]
       ]
     },
     {
       "key": "pause",
+      "hidden": true,
       "label": "Pause animation",
       "type": "bool",
       "default": false

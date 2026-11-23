@@ -2,9 +2,12 @@
   "id": "osa",
   "title": "TJM Oil Service",
   "description": "Engine, coolant and transmission oil temperature monitoring with live warm-up estimates and locally stored service history",
-  "version": "0.2.55",
+  "version": "0.2.63",
+  "config": {
+    "customSettings": true
+  },
   "settingsBeforeLast": true,
-  "settingsTabInStandard": true,
+  "settingsTabInStandard": false,
   "vendor": "TJM",
   "loggingId": "OB04",
   "iconGlyph": "temp",
@@ -184,7 +187,7 @@
     },
     {
       "key": "cluster6wbAvailable",
-      "label": "6WB cluster detected",
+      "label": "6WB or 6U3 cluster detected",
       "type": "bool",
       "default": false,
       "hidden": true
@@ -201,21 +204,9 @@
     },
     {
       "key": "clusterBcTest",
-      "label": "Cluster message test (20 s)",
-      "type": "bool",
-      "default": false
-    },
-    {
-      "key": "clusterLowerTest",
-      "label": "Lower cluster message test (20 s)",
-      "type": "bool",
-      "default": false
-    },
-    {
-      "key": "clusterPassiveTest",
-      "label": "Cluster observation test (90 s)",
-      "type": "bool",
-      "default": false
+      "label": "Show notification message",
+      "actionLabel": "Run",
+      "type": "action"
     },
     {
       "key": "demo",
@@ -259,6 +250,7 @@
     {
       "key": "reloadEquipment",
       "label": "Reload Equipment",
+      "actionLabel": "Reload",
       "type": "action",
       "hint": "Read vehicle equipment again"
     }
@@ -287,15 +279,12 @@
     },
     "de.bmw.infrastructure.EnvironmentalInformation": {
       "ExteriorTemperature": "s"
-    },
-    "de.bmw.infotainment.KombiInterface_2": {
-      "_optional": "Observation of BMW Check Control messages",
-      "newCCMessage": "rs"
     }
   },
   "requires": {
     "idrive7-renderd": "2.1.19",
     "mgu-inputgate": "1.2.1",
-    "bmrmodz-car-equipment": "0.1.4"
+    "bmrmodz-car-equipment": "0.1.5",
+    "bmrmodz-notification": "0.1.1"
   }
 }

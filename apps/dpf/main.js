@@ -17,20 +17,23 @@ const { decode: decodePng } = require('./png');
 const regenMessage = require('./regen-message');
 const ddeProfiles = require('./dde-profiles');
 const distanceRecord = require('./distance-record');
-const { t: translate, setRuntimeTranslations } = require('./kit/i18n');
-const locales = require('./translations');
+const { t: translate } = require('./kit/i18n');
+const Language = require('./language');
 const { ReadOnlyDiag } = require('./kit/readonly-diag');
 const CarEquipment = require('./kit/car-equipment');
+const createSettingsCanvas = require('./kit/settings-canvas');
 
 const W = 1600;
 const H = 520;
-const TABS = ['Overview', 'Detail', 'About'];
+const TABS = ['Overview', 'Detail', 'Settings', 'About'];
 
 mgu.run({
     async start(ctx) {
         const { ui, log } = ctx;
+        ctx.hideButton('BTN_SETTINGS');
+        const settingsCanvas = createSettingsCanvas(ctx.settings, ctx.spec.version, () => openPage('overview'));
         const distanceHistory = distanceRecord.create(ctx.dataDir, log);
-        // Never enable cluster messages without confirmed 6WB in the cached VO.
+        // Enable cluster messages only when VO confirms 6WB or Live Cockpit Professional (6U3).
         // An unresolved VO is a temporary state, not a reason to overwrite user preferences.
         ctx.settings.values.cluster6wbAvailable = false;
         let equipmentChecking = false;
@@ -44,66 +47,57 @@ mgu.run({
             }, 10000);
         }
         async function refreshClusterEquipment(force = false) {
-            if (equipmentChecking || (!force && Date.now() - equipmentCheckedAt < 10000)) return;
+            if (equipmentChecking || (!force && Date.now() - equipmentCheckedAt < 10000)) return false;
             equipmentChecking = true;
             equipmentCheckedAt = Date.now();
             try {
+                let reloadOk = !force;
                 if (force) {
                     const reloaded = await CarEquipment.request({ op: 'reload' }, { timeout: 15000 });
+                    reloadOk = !!(reloaded && reloaded.ok === true && reloaded.fresh === true);
                     if (!reloaded || reloaded.ok !== true || reloaded.available !== true)
                         log.warn('DPF Car Equipment reload: ' + (reloaded && reloaded.error || 'VO not yet available'));
                 }
-                const result = await CarEquipment.has('6WB', { timeout: 12000 });
-                const supported = result === true;
+                const checked = await CarEquipment.check(['6WB', '6U3'], { timeout: 12000 });
+                const sixWb = checked.results['6WB'];
+                const sixU3 = checked.results['6U3'];
+                const supported = sixWb === true || sixU3 === true;
+                const confirmed = [sixWb, sixU3].every(value => value === true || value === false);
                 ctx.settings.set('cluster6wbAvailable', supported);
-                log.info('DPF Car Equipment 6WB (VO) = ' + result);
-                if (result !== true && result !== false) scheduleEquipmentCheck();
+                // Keep automatic equipment detection silent in Settings.
+                if (force) ctx.settings.actionStatus.reloadEquipment = reloadOk ? '' : 'Equipment reload failed';
+                log.info('DPF Car Equipment VO: 6WB=' + sixWb + ', 6U3=' + sixU3);
+                if (!confirmed) scheduleEquipmentCheck();
                 else if (equipmentRetry) { clearTimeout(equipmentRetry); equipmentRetry = null; }
+                return reloadOk;
             } catch (error) {
                 ctx.settings.set('cluster6wbAvailable', false);
                 log.warn('DPF Car Equipment 6WB: ' + String(error && error.message || error));
+                if (force) ctx.settings.actionStatus.reloadEquipment = 'Equipment read error';
                 scheduleEquipmentCheck();
+                return false;
             } finally { equipmentChecking = false; }
         }
+        ctx.settings.actionStatus = {};
         ctx.settings.onAction('reloadEquipment', () => {
-            refreshClusterEquipment(true).catch(error => log.warn('DPF manual equipment reload: ' + error));
+            if (equipmentChecking) {
+                ctx.settings.actionStatus.reloadEquipment = 'Check in progress';
+                return;
+            }
+            ctx.settings.actionStatus.reloadEquipment = 'Reloading...';
+            log.info('DPF manual equipment reload pressed');
+            refreshClusterEquipment(true).then(success => {
+                if (!success && ctx.settings.actionStatus.reloadEquipment === 'Reloading...')
+                    ctx.settings.actionStatus.reloadEquipment = 'Equipment reload failed';
+                log.info('DPF manual equipment reload finished: ' + (success ? 'success' : 'failed'));
+            }).catch(error => {
+                ctx.settings.actionStatus.reloadEquipment = 'Reload failed';
+                log.warn('DPF manual equipment reload: ' + error);
+            });
         });
         refreshClusterEquipment().catch(error => log.warn('DPF Car Equipment: ' + error));
 
-        let idriveLanguage = 'en';
-        const languageOptions = ctx.settings.item('language').options.map(([code, label]) =>
-            [code === 'auto' ? 'en' : code, label.replace(/ \(auto\)$/, '')]);
-        function updateAutomaticLanguage() {
-            const setting = ctx.settings.item('language');
-            const options = languageOptions.map(([code, label]) =>
-                code === idriveLanguage ? ['auto', label + ' (auto)'] : [code, label]);
-            setting.options.splice(0, setting.options.length, ...options);
-            options.forEach(([, label], index) => ui.text('SET_LANGUAGE', label, index, 'ItemText'));
-            const selected = ctx.settings.get('language');
-            ui.selected('SET_LANGUAGE', Math.max(0, options.findIndex(([code]) => code === selected)));
-        }
-        function applyLanguage() {
-            if (ctx.settings.get('language') === idriveLanguage) {
-                ctx.settings.set('language', 'auto');
-            }
-            const selected = ctx.settings.get('language');
-            const language = selected === 'auto' ? idriveLanguage : selected;
-            setRuntimeTranslations(locales[language] || null);
-            updateAutomaticLanguage();
-            ui.text('BTN_SETTINGS', translate('Settings'));
-            const component = ui.comp('SET_LANGUAGE');
-            if (component && typeof component.getStringBundle === 'function') {
-                component.getStringBundle().setStrings({ SID_DPF_SET_LANGUAGE: translate('Language') })
-                    .catch(error => log.warn('DPF language label: ' + error.message));
-            }
-
-        }
-        applyLanguage();
-        ctx.settings.onChange(key => { if (key === 'language') applyLanguage(); });
-        require('./idrive-language').watch(ctx, language => {
-            idriveLanguage = language;
-            applyLanguage();
-        });
+        Language.start(ctx);
 
         const link = new ReadOnlyDiag(ctx.signals, log, {
             gapMs: 50, busyMs: 500,
@@ -133,7 +127,7 @@ mgu.run({
             ? profile.overview.filter(([key]) => key === 'REQUEST' || key === 'MODE') : [];
         const hexBytes = a => a.map(b=>b.toString(16).toUpperCase().padStart(2,'0')).join(' ');
         async function testSelected(regenOnly = false) {
-            if (!identified || (!regenOnly && page === 'about')) return;
+            if (!identified || (!regenOnly && (page === 'about' || page === 'settings'))) return;
             if (testing) {
                 readPending = true;
                 return;
@@ -243,8 +237,9 @@ mgu.run({
         const indicator = regenMessage.createIndicator();
         let clusterTestStartedAt = null;
         ctx.settings.onAction('regenClusterTest', () => {
-            if (profile && profile.regeneration && ctx.settings.values.cluster6wbAvailable === true)
-                clusterTestStartedAt = Date.now();
+            // A visual preview must not depend on the DDE profile or regeneration state.
+            clusterTestStartedAt = Date.now();
+            log.info('DPF notification preview requested (DDE-independent)');
         });
         regenMessage.start(log, () => {
             const now = Date.now();
@@ -351,6 +346,12 @@ mgu.run({
 
             const newsX = 1120;
             const milestones = [
+                ['0.1.66', 'Correct Settings text after repeated page renders'],
+                ['0.1.65', 'Language handling now uses the OSA controller'],
+                ['0.1.64', 'Language selection aligned with OSA'],
+                ['0.1.63', 'English (auto) language value readability'],
+                ['0.1.62', 'Run button translated into all languages'],
+                ['0.1.61', 'Additional translations and Detail text sizing'],
                 ['0.1.38', 'B47 core gauges with automatic DDE detection'],
                 ['0.1.37', 'Started alert translated into all languages'],
                 ['0.1.36', 'New Started alert on regeneration begin'],
@@ -381,9 +382,9 @@ mgu.run({
             cv.text('DPF DETAIL', 48, 75, 32, t.text, { font: 'bold' });
             if (profile && !profile.detail.length) {
                 cv.text('Additional B47 measurements are not verified yet', 800, 245, 24, t.dim,
-                    { align: 'center', literal: true });
+                    { align: 'center' });
                 cv.text('Soot, ash and regeneration distances are available in Overview',
-                    800, 289, 19, t.dim, { align: 'center', literal: true });
+                    800, 289, 19, t.dim, { align: 'center' });
                 return;
             }
             if (!hasDetailMeasurements()) {
@@ -422,13 +423,22 @@ mgu.run({
         function render() {
             const t = ctx.theme();
             const cv = ctx.canvas(W, H).clear(t.bg);
+            // Recorder instances are reused across frames. Remove any text auto-fit
+            // installed on a prior DPF frame so Settings uses the native OSA renderer.
+            delete cv.text;
+            // Match OSA: Settings uses the shared sheet renderer without DPF's text auto-fit.
+            if (page === 'settings') {
+                settingsCanvas.draw(cv, t);
+                G.frame(cv, t, TABS.map(label => translate(label)), 2, []);
+                return ui.image('MAIN_GFX', cv);
+            }
             const drawText = cv.text.bind(cv);
             cv.text = (value, x, y, size, colour, options) => {
                 const opts = options || {};
                 const text = opts.literal ? String(value) : translate(value);
                 let available = opts.align === 'center' ? Math.min(x, W - x) * 2 - 32 : W - x - 24;
                 if (page === 'about') available = x >= 1120 ? W - x - 24 : x === 640 ? 880 : 150;
-                else if (page === 'detail' && size === 18) available = 700;
+                else if (page === 'detail' && (size === 18 || opts.align === 'right')) available = 700;
                 else if (page === 'overview' && x > 1200) available = W - x - 24;
                 const measured = cv.textWidth(text, size, { ...opts, literal: true });
                 const fitted = measured > available ? size * available / measured : size;
@@ -442,7 +452,7 @@ mgu.run({
             }
             if (page === 'about') {
                 renderAbout(cv, t);
-                G.frame(cv, t, TABS.map(label => translate(label)), 2, []);
+                G.frame(cv, t, TABS.map(label => translate(label)), 3, []);
                 return ui.image('MAIN_GFX', cv);
             }
 
@@ -484,7 +494,7 @@ mgu.run({
             G.segBar(cv, t, massX, 286, distanceWidth, gaugeHeight, {
                 label: translate('Since last regen'), value: distanceKm, unit: 'km',
                 decimals: 1, min: 0, max: distanceMax, step: distanceMax / 16,
-                color: 'accent', scale: { every: distanceMax / 4 },
+                ramp: 'hot', limit: distanceMax, scale: { every: distanceMax / 4 },
                 marks: averageKm > 0 && averageKm <= distanceMax
                     ? [{ value: averageKm, color: 'warn' }] : []
             });
@@ -537,8 +547,9 @@ mgu.run({
             return render();
         }
 
+        ctx.onScroll(delta => page === 'settings' ? settingsCanvas.scroll(delta) : false);
         ctx.onTab(index => {
-            const next = ['overview', 'detail', 'about'][index];
+            const next = ['overview', 'detail', 'settings', 'about'][index];
             if (next && next !== page) return openPage(next);
         });
         ui.onVisible((name, visible) => {
@@ -558,7 +569,7 @@ mgu.run({
             while (true) {
                 const dataReady = page === 'detail' ? hasDetailMeasurements() : hasMeasurements();
                 await sleep(5000);
-                const pageVisible = page !== 'about' && ui.isVisible('MAIN');
+                const pageVisible = page !== 'about' && page !== 'settings' && ui.isVisible('MAIN');
                 const clusterActive = clusterEnabled();
                 if (testing || (!pageVisible && !clusterActive)) continue;
                 if (!identified) await identify();

@@ -2,7 +2,7 @@
   "id": "custom_hud",
   "title": "TJM Custom HUD",
   "description": "Speed, gear, shift bar, boost, oil and coolant on the windshield HUD, in Classic, M or Night themes",
-  "version": "0.1.59",
+  "version": "0.1.63",
   "vendor": "TJM",
   "loggingId": "OB2B",
   "iconGlyph": "HUD",
@@ -94,6 +94,11 @@
           "button",
           "BTN_REFRESH",
           "Refresh CPU and temperature"
+        ],
+        [
+          "button",
+          "BTN_LIVE2D_RESTART",
+          "Restart Live2D Render (clears its crash guard)"
         ]
       ]
     }

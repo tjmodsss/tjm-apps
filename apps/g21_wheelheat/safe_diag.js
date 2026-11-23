@@ -19,7 +19,6 @@ class SafeDiag {
         this.pending = null;
         this.busy = false;
         this.lastWriteAt = 0;
-        this.lastBdcWriteAt = 0;
         this.lastWriteAttempted = false;
         this.lastNrc = null; // diagnostic reason from the latest attempted 0x2E write
         this.readbacks = Object.create(null); // actual 0x22 replies, NEVER app-command state
@@ -69,7 +68,7 @@ class SafeDiag {
         return '';
     }
     cancel() { this.pending = null; }
-    async read(did) {
+    async read(did, options) {
         this.cancel();
         this.lastReadNrc = null;
         if (this.busy) { this.info = 'Diagnostics busy'; return false; }
@@ -78,7 +77,8 @@ class SafeDiag {
         this.busy = true;
         const data = [did >> 8, did & 255];
         try {
-            const u = await this.diag.physical(this.target, 0x22, data, 2300, replyTo(0x22, data), { maxRetries: 0 });
+            const u = await this.diag.physical(this.target, 0x22, data, 2300, replyTo(0x22, data),
+                Object.assign({}, options, { maxRetries: 0 }));
             if (u && u.length > 3 && u[0] === 0x62 && u[1] === data[0] && u[2] === data[1]) {
                 this.verifiedAt[did] = Date.now();
                 this.readText = bytes(u);
@@ -133,7 +133,7 @@ class SafeDiag {
             const u = await this.diag.physical(this.target, 0x2E, data, 2300, replyTo(0x2E, data), { maxRetries: 0 });
             if (u && u[0] === 0x6E && u[1] === data[0] && u[2] === data[1]) {
                 this.info = 'ECU acknowledged 0x2E; vehicle effect UNVERIFIED';
-                this.lastWriteAt = this.lastBdcWriteAt = Date.now();
+                this.lastWriteAt = Date.now();
             } else this.info = errorFor(u);
         } catch (e) { this.info = 'Write error: ' + String(e.message || e); }
         finally { this.busy = false; }
@@ -162,7 +162,7 @@ class SafeDiag {
                 replyTo(0x2E, data), { maxRetries: 0 });
             if (u && u[0] === 0x6E && u[1] === data[0] && u[2] === data[1]) {
                 this.info = label + ': BDC acknowledged (physical result unverified)';
-                this.lastWriteAt = this.lastBdcWriteAt = Date.now();
+                this.lastWriteAt = Date.now();
                 return true;
             }
             if (u && u[0] === 0x7F && u[1] === 0x2E) this.lastNrc = u[2];

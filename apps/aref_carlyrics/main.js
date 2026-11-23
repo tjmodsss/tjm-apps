@@ -35,7 +35,7 @@ const ART = require('./artwork');
 const http = require('./http');
 const HW = require('./kit/homewidget');
 
-const VERSION = '0.6.6';
+const VERSION = '0.8.1';
 const HOMEPAGE = 'https://github.com/arefahmad/idrive7-apps';
 const W = 1600, H = 520;
 const IFACES = [
@@ -387,9 +387,67 @@ mgu.run({
                     a *= Math.max(0, edge);
                     if (a <= 0.01) continue;
                     if (!b.rows.length) { dots(cv, Q.LX, y, j === i ? 1 : a, lines, j, p); continue; }
+                    if (j === i && i >= 0 && settings.get('word_highlight') !== false) { sungWords(cv, b, lines, i, p, Q.LX, y, a, [Q.LX - 20, top, W - (Q.LX - 20), bottom - top]); continue; }
                     b.rows.forEach((row, k) => soft(cv, row, Q.LX, y + k * LYR.lh + Math.round(LYR.size * 0.8), LYR.size, a, blur));
                 }
                 cv.noclip();
+            }
+            /**
+             * Apple Music's word-by-word light on the line being sung: words sung so far full white, the rest dimmed, the
+             * word being sung lit left to right. LRCLIB times lines, not words, so each word's moment is estimated from the
+             * line's start and its length (about 13 letters a second, ending before the next line starts).
+             */
+            const WORD_DIM = 0.42, CHAR_MS = 75, LINE_MIN_MS = 500;
+            let wordLay = { key: null, rows: null };
+            function sungWords(cv, b, lines, i, p, x0, y, a, clip) {
+                const o = { font: F_BOLD, literal: true }, size = LYR.size;
+                const key = i + '|' + size + '|' + b.rows.join('/');
+                if (wordLay.key !== key) {
+                    // each word's x and its letters' place in the line (measured once per line)
+                    let c = 0;
+                    const sp = cv.textWidth(' ', size, o);
+                    wordLay = { key: key, chars: 0, rows: b.rows.map((row) => {
+                        let x = 0;
+                        return row.split(' ').filter(Boolean).map((w) => {
+                            const ww = cv.textWidth(w, size, o), out = { w: w, x: x, width: ww, c0: c, c1: c + w.length };
+                            x += ww + sp; c += w.length + 1;
+                            return out;
+                        });
+                    }) };
+                    wordLay.chars = c;
+                }
+                const t0 = lines[i].t, next = lines[i + 1] ? lines[i + 1].t : t0 + 8000;
+                const dur = Math.max(LINE_MIN_MS, Math.min(next - t0 - 100, wordLay.chars * CHAR_MS + LINE_MIN_MS));
+                let done = Math.max(0, Math.min(1, (p - t0) / dur)) * wordLay.chars;
+                const wt = lines[i].w;
+                if (wt) {
+                    // real word times (forced alignment): the word being sung lights across its own length
+                    const flat = [].concat.apply([], wordLay.rows);
+                    if (flat.length === wt.length) {
+                        let k = -1;
+                        while (k + 1 < wt.length && wt[k + 1] <= p) k++;
+                        if (k < 0) done = 0;
+                        else {
+                            const end = k + 1 < wt.length ? wt[k + 1] : Math.min(next, wt[k] + flat[k].w.length * CHAR_MS + 250);
+                            const f = Math.max(0, Math.min(1, (p - wt[k]) / Math.max(60, end - wt[k])));
+                            done = flat[k].c0 + f * (flat[k].c1 - flat[k].c0);
+                        }
+                    }
+                }
+                wordLay.rows.forEach((row, k) => {
+                    const by = y + k * LYR.lh + Math.round(size * 0.8);
+                    row.forEach((wd) => {
+                        const f = Math.max(0, Math.min(1, (done - wd.c0) / Math.max(1, wd.c1 - wd.c0)));
+                        if (f >= 1) { cv.alpha(a); cv.text(wd.w, x0 + wd.x, by, size, WHITE, o); cv.alpha(1); return; }
+                        cv.alpha(a * WORD_DIM); cv.text(wd.w, x0 + wd.x, by, size, WHITE, o); cv.alpha(1);
+                        if (f > 0) {
+                            // the lit part of the word being sung, wiping left to right, inside the lyrics' own clip
+                            cv.clip(x0 + wd.x, by - size, wd.width * f, size * 1.4);
+                            cv.alpha(a * (1 - WORD_DIM)); cv.text(wd.w, x0 + wd.x, by, size, WHITE, o); cv.alpha(1);
+                            cv.noclip(); cv.clip(clip[0], clip[1], clip[2], clip[3]);
+                        }
+                    });
+                });
             }
             /**
              * Text at brightness a, blurred by radius r. The kit draws no blur, so the line is drawn several times,
@@ -591,6 +649,19 @@ mgu.run({
             catalog = NP.scanCatalog();
             log.info('catalog: ' + (catalog.error ? 'error ' + catalog.error : catalog.total + ' interfaces, ' + catalog.hits.length + ' look like media'));
             np.start().then(() => log.info('subscribed: ' + JSON.stringify(np.status())), (e) => log.error('nowplaying start: ' + (e && e.stack || e)));
+
+            /* ---------- BMW's volume signal: logged only, to learn its values (Nov 23: the top strip it opened showed no volume
+             * bar, and pausing sent it too). Next: Car Lyrics' own volume pill, from what this log shows. ---------- */
+            (async () => {
+                if (!ctx.signals || !ctx.signals.proxy) return;
+                try {
+                    const vp = await ctx.signals.proxy('org.genivi.am.commandinterface.CommandControl', '1');
+                    await ctx.signals.on(vp, 'volumeChanged', guard('volume', (v) => {
+                        log.info('volume: ' + JSON.stringify(v) + (cur ? ' (' + (cur.playing ? 'playing' : 'paused') + ')' : ''));
+                    }), log);
+                    log.info('volume: watching');
+                } catch (e) { log.info('volume: not available (' + e.message + ')'); }
+            })();
 
             /* ---------- idle off screen: a minute after the screen goes, nothing runs until it's back ---------- */
             // the app can't quit itself (an app that exits on its own gets its data wiped by the head unit), so it goes

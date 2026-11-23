@@ -2,7 +2,7 @@
   "id": "g21_ambient",
   "title": "TJM Ambient Lighting",
   "description": "Choose an ambient-light color and brightness, save looks, and check vehicle compatibility.",
-  "version": "0.4.3",
+  "version": "0.4.7",
   "vendor": "TJM",
   "loggingId": "OB1A",
   "iconGlyph": "RGB",
@@ -22,6 +22,15 @@
     "de.bmw.infotainment.drivingexcitement.FES": {
       "_optional": "Read the driving mode to preview saved RGB profiles; no automatic ECU writes",
       "statusFESVehicleDynamicSwitchHMI": "rs"
+    },
+    "de.bmw.infotainment.misc.ComfortFunctionIuK": {
+      "ambientLightInteriorColour": "w",
+      "statusAmbientLightInteriorColour": "rs"
+    },
+    "de.bmw.body.interiorillumination.AmbientLight": {
+      "_optional": "Read-only ambient profile and brightness, availability may vary by vehicle",
+      "currentInteriorLightProfile": "rs",
+      "brightnessAmbientLight": "rs"
     }
   },
   "screens": [
@@ -260,7 +269,7 @@
     },
     {
       "key": "duration",
-      "label": "RAM test duration",
+      "label": "BDC LIN test duration (maximum 10 s)",
       "type": "number",
       "unit": "s",
       "default": 5,
@@ -268,12 +277,23 @@
         1,
         2,
         5,
-        10,
-        20,
-        30,
-        60,
-        120,
-        254
+        10
+      ]
+    },
+    {
+      "key": "experimentalLin",
+      "label": "Experimental single-NAD BDC test (unverified lighting hardware)",
+      "type": "choice",
+      "default": "off",
+      "options": [
+        [
+          "off",
+          "Off (verified targets only)"
+        ],
+        [
+          "on",
+          "On (allow observed BDC LIN records)"
+        ]
       ]
     }
   ]

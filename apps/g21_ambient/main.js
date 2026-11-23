@@ -2,9 +2,11 @@
 
 const mgu = require('./kit/mgu');
 const A = require('./logic');
+const QR = require('./qr_log');
 const { SafeDiag } = require('./safe_diag');
+const { BmwColors } = require('./bmw_colors');
 const { AmbientProfiles, MODES, modeFromSignal } = require('./ambient_profiles');
-const { TABS, COLOR, FAVORITES, DRIVE_MODES, DIAGNOSTICS, PICKER, TRACK, SLIDERS,
+const { TABS, COLOR, FAVORITES, DRIVE_MODES, DIAGNOSTICS, LOG, PICKER, TRACK, SLIDERS,
     drawPage, valueEditor } = require('./hmi');
 
 const OFF = A.COLORS.length - 1;
@@ -16,10 +18,12 @@ mgu.run({
     async start(ctx) {
         const settings = ctx.settings;
         const ctl = new SafeDiag(ctx);
+        const bmw = new BmwColors(ctx.signals, ctl.log, ctx.log);
         const profiles = new AmbientProfiles(settings);
         let tab = COLOR, favoriteSelected = 0, modeSelected = 0;
         let driveMode = null, colorNotice = '', favoriteNotice = '', modeNotice = '';
-        let showingPlan = false, plan = null;
+        let diagnosticView = 'overview', diagnosticPage = 0, diagnosticRaw = false, guidedResult = false, plan = null;
+        let logExport = null, exportError = '', logTouch = null, scrollDelta = 0;
         let touchedSlider = null, lastDragUpdate = 0, editRevision = 0;
         let fallbackControls = [], fallbackFocus = null, fallbackEditor = null;
 
@@ -50,8 +54,14 @@ mgu.run({
             fallbackFocus = null;
             fallbackControls = [];
             tab = index;
+            logTouch = null;
+            scrollDelta = 0;
         };
-        settings.onChange(resetConfirmation);
+        ctl.setExperimentalLin(settings.get('experimentalLin') === 'on');
+        settings.onChange(() => {
+            resetConfirmation();
+            ctl.setExperimentalLin(settings.get('experimentalLin') === 'on');
+        });
         if (settings.get('colorMode') === 'saved') settings.set('colorMode', 'preset');
         if (Number(settings.get('presetColor')) === 6) settings.set('presetColor', '0');
 
@@ -89,7 +99,13 @@ mgu.run({
             if (tab !== COLOR || fallbackEditor) return;
             const revision = editRevision;
             colorNotice = '';
-            await ctl.apply(selected(), brightness(), duration(), () => revision === editRevision);
+            if (!ctl.bdcTestTargets.length || !ctl.bdcSelection && ctl.bdcTestTargets.length > 1) {
+                diagnosticView = 'control';
+                setTab(DIAGNOSTICS);
+                colorNotice = ctl.bdcGuidance;
+                return;
+            }
+            await ctl.applyBdc(selected(), brightness(), duration(), () => revision === editRevision);
             if (revision === editRevision) colorNotice = ctl.info;
         };
 
@@ -131,7 +147,27 @@ mgu.run({
         if (typeof ctx.hideButton === 'function') {
             ['BTN_PAGE', 'BTN_PREV', 'BTN_NEXT', 'BTN_ACTION'].forEach(id => ctx.hideButton(id));
         }
+        const scrollAvailable = typeof ctx.onScroll === 'function';
+        if (scrollAvailable) ctx.onScroll((dy, id) => {
+            if (tab !== LOG || logExport || (id && id !== 'ambient-log') || !Number.isFinite(dy)) return false;
+            scrollDelta += dy;
+            const rows = Math.trunc(scrollDelta / 22);
+            if (!rows) return true;
+            scrollDelta -= rows * 22;
+            return ctl.log.move(rows);
+        });
         if (typeof ctx.onTouch === 'function') ctx.onTouch((phase, x, y) => {
+            if (tab === LOG && !logExport) {
+                if (!scrollAvailable) {
+                    if (phase === 1) logTouch = x >= 49 && x <= 1540 && y >= 174 && y <= 475 ? y : null;
+                    if (phase === 3 && logTouch !== null) {
+                        const delta = logTouch - y;
+                        if (Math.abs(delta) > 18) ctl.log.move(Math.round(delta / 22));
+                        logTouch = null;
+                    }
+                }
+                return;
+            }
             if (tab !== COLOR || fallbackEditor || !Number.isFinite(x) || !Number.isFinite(y)) {
                 touchedSlider = null;
                 return;
@@ -161,7 +197,8 @@ mgu.run({
             if (phase === 3) touchedSlider = null;
         });
 
-        ctl.init().catch(e => { ctl.ramStatus = 'TASU initialization: ' + e; });
+        ctl.init().catch(e => { ctl.log.add('TASU INIT', String(e), 'warning'); });
+        bmw.start().catch(e => { ctl.log.add('BMW SLOT INIT', String(e), 'warning'); });
         ctx.signals.watch('de.bmw.infotainment.drivingexcitement.FES', '1', {
             statusFESVehicleDynamicSwitchHMI: value => {
                 const next = modeFromSignal(value);
@@ -176,6 +213,10 @@ mgu.run({
         }, ctx.log, { pollMs: 2500 }).catch(e => ctx.log.warn('FES ambient mode: ' + e));
 
         let gridPreset, cachedGrid;
+        const openBmwSlots = () => {
+            setTab(DIAGNOSTICS);
+            diagnosticView = 'bmw';
+        };
         const colorModel = () => {
             const preset = selectedPreset(), color = selected();
             let grid;
@@ -188,13 +229,16 @@ mgu.run({
                 }
                 grid = cachedGrid;
             }
-            let notice = 'Press Apply while stationary.';
+            let notice = ctl.bdcGuidance;
             if (!ctl.online) notice = 'TASU unavailable · preview only.';
             else if (ctl.busy) notice = 'Checking vehicle…';
-            else if (ctl.confirming) notice = 'Confirm within 8 seconds while stationary.';
-            else if (colorNotice && !colorNotice.startsWith('Press APPLY again')) notice = colorNotice;
+            else if (ctl.bdcConfirming) notice = 'Confirm BDC test within 8 seconds while stationary.';
+            else if (colorNotice) notice = colorNotice;
             return { color, preset, grid, brightness: brightness(), duration: duration(), notice,
-                confirming: ctl.confirming, busy: ctl.busy, online: ctl.online, choosePreset, editSlider, apply };
+                confirming: ctl.bdcConfirming, busy: ctl.busy, online: ctl.online,
+                configured: ctl.bdcTestTargets.length > 0, ready: !!ctl.bdcSelection,
+                choosePreset, editSlider, apply, openBmwSlots,
+                bmwSlot: bmw.slot, bmwAvailable: bmw.available };
         };
         const favoritesModel = () => ({
             favorites: Array.from({ length: 6 }, (_, i) => profiles.loadFavorite(i)),
@@ -241,16 +285,40 @@ mgu.run({
             },
         });
         const diagnosticsModel = () => ({
-            diag: ctl,
-            showingPlan,
-            plan,
-            readRam: () => ctl.readRam(),
-            readBdc: () => ctl.readBdc(),
-            togglePlan() { showingPlan = !showingPlan; },
+            diag: ctl, bmw, view: diagnosticView, page: diagnosticPage, raw: diagnosticRaw, guidedResult, plan,
+            color: selected(), brightness: brightness(), duration: duration(),
+            select(view, result = false) {
+                diagnosticView = view; diagnosticPage = 0; diagnosticRaw = false; guidedResult = result;
+            },
+            setPage(page) { diagnosticPage = page; },
+            toggleRaw() { diagnosticRaw = !diagnosticRaw; diagnosticPage = 0; },
             currentPlan() { plan = A.slot11Plan(selected().rgb); },
             factoryPlan() { plan = A.slot11RestorePlan(); },
         });
-        const models = [colorModel, favoritesModel, modesModel, diagnosticsModel];
+        const openExport = format => {
+            try {
+                const report = QR.createReport(Object.assign(ctl.report(ctx.spec ? ctx.spec.version : '0.4.7'), { bmwColors: bmw.report() }), format);
+                logExport = Object.assign(report, {page: 0, matrix: QR.matrix(report.pages[0])});
+                exportError = '';
+            } catch (error) {
+                logExport = null;
+                exportError = 'QR export unavailable';
+                ctl.log.add('QR ERROR', exportError, 'warning');
+            }
+        };
+        const logModel = () => ({
+            log: ctl.log, export: logExport, error: exportError, openExport,
+            closeExport() { logExport = null; },
+            clear() { ctl.log.clear(); exportError = ''; },
+            qrPage(delta) {
+                if (!logExport) return;
+                const page = Math.max(0, Math.min(logExport.pages.length - 1, logExport.page + delta));
+                if (page === logExport.page) return;
+                logExport.matrix = QR.matrix(logExport.pages[page]);
+                logExport.page = page;
+            },
+        });
+        const models = [colorModel, favoritesModel, modesModel, diagnosticsModel, logModel];
 
         ctx.loop('MAIN', 8, () => {
             const t = ctx.theme(), cv = ctx.canvas(1600, 520).clear(t.bg);

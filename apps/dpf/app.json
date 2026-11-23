@@ -2,7 +2,10 @@
   "id": "dpf",
   "title": "TJM DPF Status",
   "description": "Read-only BMW DPF monitoring for B57 and B47 diesel engines, with validated soot, ash and regeneration distance gauges.",
-  "version": "0.1.42",
+  "version": "0.1.66",
+  "config": {
+    "customSettings": true
+  },
   "vendor": "TJM",
   "loggingId": "OB03",
   "iconGlyph": "temp",
@@ -44,8 +47,8 @@
       "default": "auto",
       "options": [
         [
-          "auto",
-          "English (auto)"
+          "en",
+          "English"
         ],
         [
           "de",
@@ -135,7 +138,7 @@
     },
     {
       "key": "cluster6wbAvailable",
-      "label": "6WB cluster detected",
+      "label": "6WB or 6U3 cluster detected",
       "type": "bool",
       "default": false,
       "hidden": true
@@ -162,14 +165,16 @@
     {
       "key": "reloadEquipment",
       "label": "Reload Equipment",
+      "actionLabel": "Reload",
       "type": "action",
       "hint": "Read vehicle equipment again"
     }
   ],
-  "settingsTabInStandard": true,
+  "settingsTabInStandard": false,
   "requires": {
     "idrive7-renderd": "2.1.19",
     "mgu-inputgate": "1.2.1",
-    "bmrmodz-car-equipment": "0.1.4"
+    "bmrmodz-car-equipment": "0.1.5",
+    "bmrmodz-notification": "0.1.1"
   }
 }

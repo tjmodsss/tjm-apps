@@ -1,31 +1,36 @@
 'use strict';
 
-const cluster = require('./kit/cluster-icon');
-const { Canvas } = require('./kit/canvas');
+const notification = require('./kit/notification-tool');
 const { t } = require('./kit/i18n');
-const WIDTH = 430;
-const HEIGHT = 76;
-const BASELINE = 47;
 const PREFIX = 'DPF Regeneration:';
-const FONT_SIZE = 28;
-const STATE_GAP = 8;
 const HALF_BLINK_MS = 500;
 const BLINK_MS = 6 * HALF_BLINK_MS;
+const PROGRESS_HALF_BLINK_MS = 333;
+const PROGRESS_BLINK_MS = 4 * PROGRESS_HALF_BLINK_MS; // Two complete on/off blinks.
 const ACTIVE_REPEAT_MS = 60000;
 const REQUESTED = { text: 'Requested', colour: '#ffd700' };
 const STARTED = { text: 'Started', colour: '#ff2a2a' };
-const ACTIVE = { text: 'In Progress', colour: '#ff2a2a' };
+const ACTIVE = { text: 'In Progress', colour: '#ff2a2a', blinkMs: PROGRESS_HALF_BLINK_MS, durationMs: PROGRESS_BLINK_MS };
 const COMPLETE = { text: 'Finished', colour: '#23dc5a' };
 const BLANK = { text: '' };
 
 function blink(message, elapsed) {
-    if (elapsed >= BLINK_MS) return null;
-    return Math.floor(elapsed / HALF_BLINK_MS) % 2 === 0 ? message : BLANK;
+    const duration = message.durationMs || BLINK_MS;
+    const halfBlink = message.blinkMs || HALF_BLINK_MS;
+    if (elapsed >= duration) return null;
+    return Math.floor(elapsed / halfBlink) % 2 === 0 ? message : BLANK;
 }
 
 function testMessage(elapsed) {
-    const message = [REQUESTED, STARTED, ACTIVE, COMPLETE][Math.floor(elapsed / BLINK_MS)];
-    return message ? blink(message, elapsed % BLINK_MS) : null;
+    const starts = [0, BLINK_MS, 2 * BLINK_MS, 2 * BLINK_MS + PROGRESS_BLINK_MS];
+    const messages = [REQUESTED, STARTED, ACTIVE, COMPLETE];
+    for (let i = 0; i < messages.length; i++) {
+        if (elapsed < starts[i]) break;
+        const result = blink(messages[i], elapsed - starts[i]);
+        if (result) return result;
+        if (elapsed < starts[i] + (messages[i].durationMs || BLINK_MS)) return null;
+    }
+    return null;
 }
 
 function createIndicator() {
@@ -51,37 +56,49 @@ function createIndicator() {
     };
 }
 
-function draw(socket, message, frame) {
-    const canvas = new Canvas(WIDTH, HEIGHT);
-    if (message.text) {
-        const style = { font: 'bold', literal: true };
-        const prefix = t(PREFIX);
-        const status = t(message.text);
-        const longestState = Math.max(...[REQUESTED, STARTED, ACTIVE, COMPLETE]
-            .map(state => canvas.textWidth(t(state.text), FONT_SIZE, style)));
-        const maxTextWidth = canvas.textWidth(prefix, FONT_SIZE, style) + longestState;
-        const fontSize = maxTextWidth > WIDTH - STATE_GAP - 16
-            ? Math.floor(FONT_SIZE * (WIDTH - STATE_GAP - 16) / maxTextWidth) : FONT_SIZE;
-        const prefixWidth = canvas.textWidth(prefix, fontSize, style);
-        const stateWidth = canvas.textWidth(status, fontSize, style);
-        const x = Math.round((WIDTH - prefixWidth - STATE_GAP - stateWidth) / 2);
-        const stateX = x + prefixWidth + STATE_GAP;
-        const shadow = [0, 0, 0, 190];
-        canvas.text(prefix, x + 1, BASELINE + 2, fontSize, shadow, style);
-        canvas.text(status, stateX + 1, BASELINE + 2, fontSize, shadow, style);
-        canvas.text(prefix, x, BASELINE, fontSize, '#ffffff', style);
-        canvas.text(status, stateX, BASELINE, fontSize, message.colour, style);
-    }
-    const body = Buffer.alloc(14 + canvas.d.length);
-    body.writeUInt32LE(1, 0);
-    body.writeUInt32LE(frame, 4);
-    body.set(canvas.d, 14);
-    cluster.send(socket, 0x46, body);
-}
-
 function start(log, getMessage) {
-    cluster.start(log, getMessage, { app: 'dpf', x: 745, y: 539, width: WIDTH, height: HEIGHT,
-        key: message => t(PREFIX) + t(message.text), draw });
+    let lastKey = null;
+    let lastShownAt = -Infinity;
+    let sequence = 0;
+    function poll() {
+        const message = getMessage();
+        // State machine still owns the event and recurrence decisions. The tool owns
+        // blink timing. Ignore the alternating empty 'blink off' states.
+        if (!message || !message.text) return;
+        const translated = t(message.text);
+        const key = translated + ':' + message.colour;
+        const now = Date.now();
+        const durationMs = message.durationMs || BLINK_MS;
+        const blinkMs = message.blinkMs || HALF_BLINK_MS;
+        if (key === lastKey && now - lastShownAt < durationMs - 100) return;
+        lastKey = key;
+        lastShownAt = now;
+        const event = ++sequence;
+        const segments = [
+            { text: t(PREFIX) + ' ', color: '#ffffff' },
+            { text: translated, color: message.colour }
+        ];
+        function send(attempt) {
+            if (event !== sequence) return; // A newer regeneration event supersedes retries.
+            // Catch synchronous rendering exceptions as well as transport failures.
+            Promise.resolve().then(() => notification.show('dpf', segments,
+                { durationMs, blinkMs, repeat: 1, repeatIntervalMs: 0 }))
+                .then(result => {
+                    if (result && result.ok) {
+                        if (attempt === 0) log.info('DPF Notification Tool accepted: ' + translated);
+                        return;
+                    }
+                    if (result && result.error === 'busy' && attempt < 5) {
+                        const timer = setTimeout(() => send(attempt + 1), 150);
+                        timer.unref();
+                    } else log.warn('DPF Notification Tool: ' + (result && result.error || 'no response'));
+                }).catch(error => log.warn('DPF Notification Tool send/render failed: ' +
+                    String(error && error.message || error)));
+        }
+        send(0);
+    }
+    poll();
+    setInterval(poll, 250).unref();
 }
 
 module.exports = { start, createIndicator, testMessage };

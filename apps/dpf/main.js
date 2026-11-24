@@ -346,6 +346,7 @@ mgu.run({
 
             const newsX = 1120;
             const milestones = [
+                ['0.1.75', 'Restore direct TASU communication without Data Tool'],
                 ['0.1.66', 'Correct Settings text after repeated page renders'],
                 ['0.1.65', 'Language handling now uses the OSA controller'],
                 ['0.1.64', 'Language selection aligned with OSA'],

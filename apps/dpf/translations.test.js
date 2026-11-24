@@ -24,6 +24,7 @@ const required = [
   'Language selection aligned with OSA',
   'Language handling now uses the OSA controller',
   'Correct Settings text after repeated page renders',
+  'Restore direct TASU communication without Data Tool',
   'English (auto) language value readability',
   'Run button translated into all languages',
   'Additional translations and Detail text sizing'

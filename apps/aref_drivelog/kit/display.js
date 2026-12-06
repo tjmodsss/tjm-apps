@@ -83,6 +83,8 @@ const FULL = {
 };
 const LAYOUTS = ['full', 'standard'];
 
+const SETTLE_MS = 300, FADE_IN_MS = 350;   // coming back after a pop-up or the reverse camera: wait, then fade in
+
 class Display {
     constructor(ui, log, spec, settings, themeFn) {
         this.ui = ui; this.log = log; this.spec = spec; this.settings = settings; this.theme = themeFn;
@@ -179,10 +181,18 @@ class Display {
         gpu.on('state', (st) => {
             if (this.gpu !== gpu) return;
             if (st.front) {
+                this._ctlRetry(gpu);
                 if (this.blocked) { this.blocked = false; this.log.info('display: renderer has the app in front again'); this.lastWords = null; this._syncVisible(); this._grab(); this._hmiBar(); }
+                // back in front (after the reverse camera, a pop-up): the page fades in, it doesn't cut in (Dec 4)
+                if (this.notFrontT) { this.fadeT = Date.now(); this.notFrontT = 0; }
                 return;
             }
             clearTimeout(this.frontTimer);
+            if (!this.notFrontT) this.notFrontT = Date.now();
+            // just after the screen was hidden (the reverse camera, a pop-up) the renderer takes several seconds to give
+            // it back (Dec 2: 10 s): wait longer before drawing in the HMI's slow image with BMW's bar (Dec 4, Aref:
+            // back from reverse wasn't smooth at all)
+            const recent = this.hiddenT && Date.now() - this.hiddenT < 20000;
             this.frontTimer = setTimeout(() => {
                 if (this.gpu !== gpu || gpu.onScreen || this.blocked || !this._shown()) return;
                 this.blocked = true;
@@ -190,7 +200,7 @@ class Display {
                 this.closeSheet();
                 this._grab();
                 this._lost();                       // (shows the HMI's bar again)
-            }, 1500);
+            }, recent ? 12000 : 1500);
         });
         gpu.on('ccu', (v) => { if (this.gpu !== gpu) return; if (this.onCcu && !this.own()) this.onCcu(v); else this._ccu(v); });
         gpu.on('touch', (phase, x, y) => { if (this.gpu === gpu) this._touch(phase, x, y); });
@@ -199,6 +209,19 @@ class Display {
         G.onLayerDrop((id) => { if (this.gpu) this.gpu.dropLayer(id); });
         gpu.connect();
         if (this.grabbing) gpu.grab(true);
+    }
+
+    /**
+     * In front without the controller: mgu-render offers it only if no other renderer held it when this app connected
+     * (seen on Aref's car Dec 2: "controller": false, the knob didn't reach Car Lyrics). Connected again, at most
+     * CTL_RETRIES times, CTL_RETRY_MS apart, so it asks again (as cauliflowermossgrape's kit does); a head unit whose HMI
+     * has no gate at all stays without after those.
+     */
+    _ctlRetry(gpu) {
+        const now = Date.now(), CTL_RETRIES = 3, CTL_RETRY_MS = 30000;
+        if (!gpu.native || !gpu.info || gpu.info.controller || !this.ownable() || (this.ctlTries || 0) >= CTL_RETRIES || now - (this.ctlTryT || 0) < CTL_RETRY_MS) return;
+        this.ctlTries = (this.ctlTries || 0) + 1; this.ctlTryT = now;
+        if (gpu.reconnect && gpu.reconnect()) this.log.info('display: in front without the controller, connecting to the renderer again (' + this.ctlTries + '/' + CTL_RETRIES + ')');
     }
 
     /** the iDrive controller to this app alone while on (GPU renderer + mgu-inputgate.so needed) */
@@ -435,6 +458,8 @@ class Display {
             const tgt = !bar && !tab && !this.sheet ? (this.pageTargets || []).find(inside) : null;
             const key = bar ? 'bar:' + bar.id : tab ? 'tab:' + tab.i : tgt ? 'tgt:' + tgt.key : this.sheet ? 'sheet:' + (this.sheetTargets || []).findIndex(inside) : null;
             if (phase === 3 && this.dragging && !this.sheet) { this.dragging = false; this.ownDown = null; return; }
+            // every tap's end and what it landed on (Dec 2: Car Lyrics' playback buttons did nothing and the log was silent)
+            if (phase === 3) this.log.info('tap at ' + Math.round(x) + ',' + Math.round(y) + ': ' + (key || 'nothing') + (key && key !== this.ownDown ? ' (went down on ' + this.ownDown + ')' : ''));
             if (phase === 3 && !this.dragging && key && key === this.ownDown && (tab || tgt)) {
                 this.ownDown = null;
                 if (tab) this._openTab(tab.i);
@@ -521,8 +546,15 @@ class Display {
 
     /** The HMI's own bar buttons: hidden where the kit runs the screen (its bar, tabs and page buttons
      *  take their place), so none shows around an HMI popup; shown for every other path. */
+    /**
+     * The kit's own chrome (no HMI bar): with the controller gate, or for a full-screen app ("fullscreen": true) even
+     * without it (Dec 2, Aref: BMW's bar came back on a start whose renderer had no gate; he never wants it). Touch
+     * still works then; the knob only reaches the app again once the gate is back.
+     */
+    _ownChrome() { return this.ctl() || !!(this.screen && this.screen.fullscreen); }
+
     _hmiBar() {
-        const hide = this.ownable() && !this.blocked && this.ctl();
+        const hide = this.ownable() && !this.blocked && this._ownChrome();
         if (this.hmiBarHidden === hide) return;
         this.hmiBarHidden = hide;
         (this.screen.buttons || []).forEach((b) => { if (this.ui.visible) this.ui.visible(b[0], !hide); });
@@ -579,7 +611,7 @@ class Display {
         this._hmiBar();
         this.recorders.clear();             // text sizes depend on the scale
         this.app = null; this.outRec = null;
-        this.log.info('display: renderer placement ' + JSON.stringify(pl) + ' (layout ' + v + (this.ctl() ? '' : ', no controller gate: the knob goes through the HMI bar') + ')');
+        this.log.info('display: renderer placement ' + JSON.stringify(pl) + ' (layout ' + v + (this.ctl() ? '' : this._ownChrome() ? ', no controller gate: touch only, the HMI bar stays hidden' : ', no controller gate: the knob goes through the HMI bar') + ')');
         // (only a real change: hideButton places again for every button it hides)
         const key = JSON.stringify([pl, this.own(), this.screen ? this.buttons().map((b) => b.id) : []]);
         if (key !== this.layoutKey) { this.layoutKey = key; this._layoutChanged(); }
@@ -603,12 +635,39 @@ class Display {
         return this.ui.isVisible(this.screen.name) && !this.ui.isVisible('SETTINGS') && (!this.ui.hasFocus || this.ui.hasFocus(this.screen.name));
     }
 
+    /**
+     * Shown or hidden as the HMI says. Hiding is at once (the reverse camera, a call, a warning must come up straight
+     * away). Coming back after being hidden waits until the screen has stayed ours for SETTLE_MS (the HMI flips focus
+     * a few times as the camera goes: shown, hidden, shown inside 30 ms looked like a glitch), then the page fades in
+     * over FADE_IN_MS (canvas(): the recorder's fade level) instead of cutting in.
+     */
     _syncVisible() {
         if (!this.gpu) return;
-        const on = this._shown();
-        if (on && !this.gpu.visible) { this.shownT = Date.now(); this.softDone = false; }
-        this.gpu.show(on);
-        if (on) this.lastWords = null;
+        const on = this._shown(), now = Date.now();
+        if (!on) {
+            clearTimeout(this.settleTimer); this.settleTimer = null;
+            if (this.gpu.visible) this.hiddenT = now;
+            this.gpu.show(false);
+            return;
+        }
+        if (this.gpu.visible) { this.gpu.show(true); return; }
+        const wait = this.hiddenT && now - this.hiddenT < 5000 ? SETTLE_MS : 0;
+        if (wait && !this.settleTimer) {
+            this.settleTimer = setTimeout(() => { this.settleTimer = null; if (this._shown()) this._showNow(); }, wait);
+            return;
+        }
+        if (!wait) this._showNow();
+    }
+    _showNow() {
+        if (!this.gpu || this.gpu.visible) return;
+        this.shownT = this.fadeT = Date.now(); this.softDone = false;
+        this.lastWords = null;
+        this.gpu.show(true);
+    }
+    /** the page's fade-in level just after it came back (1 = done) */
+    fadeLevel() {
+        const t = (Date.now() - (this.fadeT || 0)) / FADE_IN_MS;
+        return t >= 1 ? 1 : 1 - Math.pow(1 - Math.max(0, t), 2);
     }
 
     /** GPU path usable for this screen right now? */
@@ -623,6 +682,7 @@ class Display {
         let r = this.recorders.get(key);
         if (!r) { r = new Recorder(w, h, { textScale: scale }); this.recorders.set(key, r); }
         r.reset();
+        if (this.active() && this.fadeLevel() < 1) r.fade(this.fadeLevel());   // just came back: the whole page fades in
         r.tabRects = null;
         // full-screen layout: G.frame hands its tabs to the header instead of drawing them
         r.chrome = this.active() && this.place.full && this.screen.chrome !== false ? { tabs: null } : null;
@@ -800,10 +860,23 @@ class Display {
             const hx0 = HMI.left - pl.x, by0 = H - this.barH();
             const btns0 = this.buttons().map((b) => ({ id: b.id, label: b.label, x: b.x - this.barOff - pl.x, w: b.w }));
             if (btns0.length && this.barH()) G.menuBar(c, t, 0, by0, W, FULL.barH, btns0, btns0.findIndex((b) => b.id === this.focused), 'slim', -1);
-            const arrow0 = this.screen.backArrow !== false && !(this.settings && this.settings.get('hide_back_arrow'));
+            const arrow0 = this._arrow();
             if (hx0 > 0 && arrow0) c.clip(0, HMI.back.y - pl.y, hx0, HMI.back.h).clear(0).noclip();
             // peekStatus(): the HMI's title strip shows through for a moment (its volume bar, say), the page untouched
             if (Date.now() < (this.peekUntil || 0)) c.clip(0, 0, W, FULL.headH - pl.y).clear(0).noclip();
+            // the page button the knob is on, and one just pressed (Dec 2, Aref: in Car Lyrics' bare full screen there
+            // was no mark at all): a soft white glow and a white ring, as Apple's focus on glass
+            {
+                const k = pl.scale, onPage = (key) => !this.sheet && key && (this.pageTargets || []).find((q) => 'tgt:' + q.key === key);
+                const pt = onPage(this.focusKey), pp = Date.now() - this.pressedT < 300 && onPage(this.pressed);
+                const box = (q, g) => { const rr = (q.r != null ? q.r : q.h / 2) * k; return [q.x * k + pl.ox - g, q.y * k + pl.oy - g, q.w * k + 2 * g, q.h * k + 2 * g, rr + g]; };
+                if (pp && !pp.quiet) { const b = box(pp, 0); c.roundRect(b[0], b[1], b[2], b[3], b[4], G.withAlpha('#ffffff', 0.3)); }
+                if (pt) {
+                    const b = box(pt, 4);
+                    c.roundRect(b[0], b[1], b[2], b[3], b[4], G.withAlpha('#ffffff', 0.16));
+                    c.strokeRoundRect(b[0], b[1], b[2], b[3], b[4], 3, G.withAlpha('#ffffff', 0.92));
+                }
+            }
             r.xf(1, 0, 0);
             this._bleed(r, 0, H);
             r.append(c).xf();
@@ -852,7 +925,7 @@ class Display {
         // of the column: the home button's strip and the back arrow (the rest shows the page's background)
         // (an app can hide the arrow: app.json screen "backArrow": false, or its setting "hide_back_arrow"; the spot still
         // goes back when touched, and the controller's back does too)
-        const arrow = this.screen.backArrow !== false && !(this.settings && this.settings.get('hide_back_arrow'));
+        const arrow = this._arrow();
         if (hx > 0) { c.clip(0, 0, hx, FULL.headH - pl.y).clear(0).noclip(); if (arrow) c.clip(0, HMI.back.y - pl.y, hx, HMI.back.h).clear(0).noclip(); }
         drawCredit(c, W - 18, FULL.headH + 17);
         r.xf(1, 0, 0);
@@ -868,10 +941,27 @@ class Display {
      * clipped to the column (the renderer clips before shading: a few pixels' work). Called in screen px
      * (xf(1, 0, 0)); leaves that transform on.
      */
+    /**
+     * BMW's < tab over the back column: hidden unless the app asks for it (screen "backArrow": true) or its setting
+     * hide_back_arrow is false (Dec 1: every app looked like Car Lyrics before 0.5.4, a light bar down the left). The
+     * spot still goes back when touched, and the controller's back does too.
+     */
+    _arrow() {
+        if (this.screen && this.screen.backArrow === true) return true;
+        return !!(this.settings && this.settings.get('hide_back_arrow') === false);
+    }
+
     _bleed(r, y0, y1) {
         const pl = this.place, a = this.app, bl = a && a.bleeds;
         const x1 = Math.min(pl.ox, HMI.left - pl.x);
-        if (!bl || !bl.length || !(x1 > 0) || !(y1 > y0)) return;
+        if (!(x1 > 0) || !(y1 > y0)) return;
+        // a page that marks no background of its own: the column in the app's background colour, not the HMI's
+        // plain picture under BMW's side bar (that showed as a light strip)
+        if (!bl || !bl.length) {
+            let bg = '#000000'; try { bg = this.theme().bg || bg; } catch (e) { /* the default */ }
+            r.clip(0, y0, x1, y1 - y0).fillRect(0, y0, x1, y1 - y0, bg).noclip();
+            return;
+        }
         const n = a.words.length;
         r.clip(0, y0, x1, y1 - y0);
         for (const [from, to, edge, own] of bl) {
@@ -950,7 +1040,7 @@ class Display {
      * with the controller, turn the pages); they stay in the HMI's bar for the other paths.
      */
     buttons() {
-        const own = this.ownable() && this.ctl();
+        const own = this.ownable() && this._ownChrome();
         if (this._btns && this._btnsOwn === own) return this._btns;
         this._btnsOwn = own;
         const m = new Recorder(1, 1);

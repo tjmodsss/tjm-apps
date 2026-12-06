@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Custom Cluster 0.6.11 - KOMBI-only test control and lightweight main status page.
+ * Custom Cluster 0.8.1 - KOMBI-only test control and lightweight main status page.
  * Stock is the default. Real values only can reach cluster-render; emulator
  * and demo values stay exclusively on the centre-screen preview.
  */
@@ -9,9 +9,11 @@ const Car = require('./kit/car');
 const G = require('./kit/gauges');
 const { ClusterLayers } = require('./cluster_layers.js');
 const { WazeControl } = require('./waze_control.js');
-const { resolveColor, resolve6WBColor, colorHex } = require('./cluster_colors.js');
+const { resolveColor, resolve6WBColor, colorHex, sixwbThemeOf } = require('./cluster_colors.js');
 const QR = require('./cluster_diagnostics.js');
 const { LiveLog } = require('./live_log.js');
+const { renderMainPage } = require('./main_page.js');
+const DRIVE_NAMES = { comfort: 'Comfort', sport: 'Sport', eco: 'ECO PRO', adaptive: 'Adaptive', unknown: 'unknown', unavailable: 'not available' };
 const { BackgroundStatus } = require('./background_status.js');
 
 function ageText(age) { return age == null ? 'no sample' : age + 's old'; }
@@ -49,7 +51,7 @@ mgu.run({
                 if (typeof baseLog[level] === 'function') baseLog[level].apply(baseLog, args);
             };
         });
-        const car = new Car(Object.assign({}, ctx, { log }), ['rpm', 'speed', 'temps', 'gear'], { pollMs: 5000 });
+        const car = new Car(Object.assign({}, ctx, { log }), ['rpm', 'speed', 'temps', 'gear'], { pollMs: 3000 }); // 3 s getter heartbeat: driving mode needs fresh speed/RPM
         const cluster = new ClusterLayers(log);
         cluster.setTraceSink((line) => {
             // tracePanel already carries a UTC timestamp: avoid printing it twice.
@@ -140,9 +142,16 @@ mgu.run({
                 colorBrightness: settings.get('colorBrightness'), cycleSeconds: settings.get('cycleSeconds'),
                 wazeMap: settings.get('wazeMap'),
                 enablePanelTests: !!settings.get('enablePanelTests'),
-                kombiAuto: settings.get('kombiAuto') === 'parked' ? 'parked' : 'off',
+                kombiAuto: ['parked', 'always'].indexOf(settings.get('kombiAuto')) >= 0 ? settings.get('kombiAuto') : 'off',
+                ambient1: settings.get('ambient1'), ambient2: settings.get('ambient2'), ambient3: settings.get('ambient3'),
+                ambient4: settings.get('ambient4'), ambient5: settings.get('ambient5'), ambient6: settings.get('ambient6'),
+                ambient7: settings.get('ambient7'), ambient8: settings.get('ambient8'), ambient9: settings.get('ambient9'),
+                ambient10: settings.get('ambient10'), ambient11: settings.get('ambient11'), ambient12: settings.get('ambient12'),
                 gearDisplay: ['selector', 'gear_estimate'].indexOf(settings.get('gearDisplay')) >= 0 ? settings.get('gearDisplay') : 'gear',
                 coverOriginal: settings.get('coverOriginal') !== false,
+                centreView: settings.get('centreView') === 'closed' ? 'closed' : 'map',
+                intro: 'off', // 0.7.2: disabled after the KOMBI restart in 0.7.1
+                needleSweep: settings.get('needleSweep') !== false,
                 panelTestMode: 'selected_layout', panelTarget: 'panel' });
             waze.setChoice(settings.get('wazeMap'));
         }
@@ -156,7 +165,45 @@ mgu.run({
                 ' test=selected_layout target=panel');
             testNotice = 'Settings changed. Test KOMBI uses the selected layout.';
         });
-        car.onSample((d) => { if (!d.demo) cluster.sample(d); });
+        // Preview data may be demo/emulator values; only real ones reach the cluster.
+        let previewData = null;
+        car.onSample((d) => { previewData = d; if (!d.demo) cluster.sample(d); });
+        // Driving mode (read-only FES) for colour "Follow driving mode". Optional:
+        // without it the colour stays Comfort.
+        // Ambient light colour slot (read-only) for colour "Follow ambient lighting".
+        // The car reports the BMW menu slot FARBAUSWAHL_1..12, not RGB.
+        let ambientName = 'unavailable';
+        if (ctx.signals && typeof ctx.signals.watch === 'function') {
+            Promise.resolve().then(() => ctx.signals.watch('de.bmw.infotainment.misc.ComfortFunctionIuK', '1', {
+                statusAmbientLightInteriorColour: (value) => {
+                    const raw = value && value.statusMenuAmbientePanoramicRoofInteriorLighting;
+                    const m = /^FARBAUSWAHL_(\d+)$/.exec(String(raw)), n = m ? Number(m[1]) : Number(raw);
+                    const slot = Number.isInteger(n) && n >= 1 && n <= 12 ? n : null;
+                    ambientName = slot ? 'slot ' + slot : 'unknown';
+                    cluster.setAmbientSlot(slot);
+                },
+            }, log, { pollMs: 5000 })).catch((e) => log.warn('Ambient colour: ' + (e && e.message || e)));
+        }
+        let driveModeName = 'unavailable';
+        if (ctx.signals && typeof ctx.signals.watch === 'function') {
+            const modeOf = (value) => {
+                const raw = value && value.actualValueModeDrivingExperience;
+                if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+                const name = String(raw).trim().toUpperCase(), code = Number(name);
+                if (name.indexOf('SPORT') >= 0 || name.indexOf('BOOST') >= 0 || [1, 2, 3, 15, 16, 23, 28].indexOf(code) >= 0) return 'sport';
+                if (name.indexOf('ECO') >= 0 || [7, 8, 9].indexOf(code) >= 0) return 'eco';
+                if (name.indexOf('ADAPT') >= 0 || code === 10) return 'adaptive';
+                if (name.indexOf('COMFORT') >= 0 || [4, 5, 6].indexOf(code) >= 0) return 'comfort';
+                return null;
+            };
+            Promise.resolve().then(() => ctx.signals.watch('de.bmw.infotainment.drivingexcitement.FES', '1', {
+                statusFESVehicleDynamicSwitchHMI: (value) => {
+                    const mode = modeOf(value);
+                    driveModeName = mode || 'unknown';
+                    cluster.setDriveMode(mode);
+                },
+            }, log, { pollMs: 2500 })).catch((e) => log.warn('FES driving mode: ' + (e && e.message || e)));
+        }
         ui.onClick('BTN_TEST', () => {
             if (currentPage === 'DIAGNOSTICS') {
                 uiEvent('manual Restore BMW requested');
@@ -413,32 +460,19 @@ mgu.run({
                 const t=ctx.theme(),st=cluster.status();
                 const cv=ctx.canvas(1600,520).clear(t.bg);
                 const layout=settings.get('layout');
-                const names={stock:'BMW original',sixwb:'BMW 6WB',oem:'G21 OEM-style recreation',
-                    g80:'G80-inspired',sport:'M Sport',classic:'Classic',minimal:'Minimal digital'};
                 const activeOptions={accent:settings.get('accent'), colorMode:settings.get('colorMode'),
                     rgbRed:settings.get('rgbRed'),rgbGreen:settings.get('rgbGreen'),rgbBlue:settings.get('rgbBlue'),
-                    colorBrightness:settings.get('colorBrightness'),cycleSeconds:settings.get('cycleSeconds'),
+                    colorBrightness:settings.get('colorBrightness'),driveMode:st.driveMode,ambientSlot:st.ambientSlot,cycleSeconds:settings.get('cycleSeconds'),
                     sixwbTheme:settings.get('sixwbTheme'),sixwbColorSource:settings.get('sixwbColorSource')};
+                for(let n=1;n<=12;n++)activeOptions['ambient'+n]=settings.get('ambient'+n);
                 const color=colorHex(layout==='sixwb'?resolve6WBColor(activeOptions,Date.now()):resolveColor(activeOptions,Date.now()));
-                G.frame(cv,t,['Custom Cluster'],0,[{text:st.ready?'RENDERER READY':'RENDERER OFFLINE'}]);
-                cv.text('Selected KOMBI layout',48,100,27,t.dim);
-                cv.text(names[layout]||layout||'Unknown',48,164,44,t.text);
-                cv.text('Instrument colour: '+color,48,211,23,t.text);
-                cv.text('Test KOMBI sends this layout to the instrument display only.',48,264,21,t.text);
-                cv.text('Waze: '+waze.status,48,309,21,t.dim);
-                cv.text('Test status: '+(st.panelActive?(st.autoRun?'AUTOMATIC / only while parked in P':'REQUESTED / '+st.secondsLeft+'s remaining'):testNotice).slice(0,103),
-                    48,366,21,st.panelActive?'#2fd27a':t.text);
-                cv.text('Last renderer result: '+String(st.disarmReason||'-').slice(0,90),48,406,19,t.dim);
-                if(st.autoMode==='parked')cv.text('Automatic KOMBI (no menu needed): '+String(st.autoReason||'-').slice(0,70),48,444,19,
-                    st.autoRun&&st.panelActive?'#2fd27a':t.dim);
-                cv.text('Renderer: '+(st.ready?'Connected':'Offline'),1100,110,24,st.ready?'#2fd27a':t.warn);
-                cv.text('Selector: '+(st.gearLabel||st.gearPosition||'?'),1100,157,23,t.text);
-                cv.text('Live speed/RPM: '+(st.live?'YES':'NO'),1100,201,21,t.text);
-                cv.text('Sample age: '+ageText(st.sampleAgeSeconds),1100,240,20,t.dim);
-                cv.text('KOMBI safe: '+(st.parked?'YES':'NO'),1100,280,22,st.parked?'#2fd27a':t.warn);
-                cv.text('Slot: '+String(st.panelTargetState||'-').slice(0,25),1100,324,19,t.dim);
-                cv.text(st.panelActive?(st.autoRun?'KOMBI shown (automatic)':'Test active'):'No active custom panel',1100,365,19,t.text);
-                cv.text('Stationary only. Original BMW indicators must remain available.',48,482,19,t.warn);
+                const data=Object.assign({},previewData||{},{gearMode:settings.get('gearDisplay')});
+                renderMainPage(cv,t,G,{st,layout,accentHex:color,data,waze:'Maps app: '+waze.status,cover:settings.get('coverOriginal')!==false,centreView:settings.get('centreView'),
+                    colorSource:settings.get('colorMode')==='ambient'?['Ambient light',ambientName]:
+                        settings.get('colorMode')==='drive'?['Driving mode',DRIVE_NAMES[driveModeName]||driveModeName]:
+                        ['Colour source',settings.get('colorMode')==='cycle'?'colour cycle':settings.get('colorMode')==='rgb'?'custom RGB':'palette'],
+                    autoMode:{off:'manual test only',parked:'automatic, parked',always:'automatic, also driving'}[settings.get('kombiAuto')]||'manual test only',
+                    testNotice,sixwbTheme:sixwbThemeOf(activeOptions)});
                 await ui.image('MAIN_GFX',cv);
                 lastUiError='';
             } catch(e){

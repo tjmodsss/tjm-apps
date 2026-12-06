@@ -2,7 +2,7 @@
   "id": "custom_hud",
   "title": "TJM Custom HUD",
   "description": "Speed, gear, shift bar, boost, oil and coolant on the windshield HUD, in Classic, M or Night themes",
-  "version": "0.1.68",
+  "version": "0.1.71",
   "vendor": "TJM",
   "loggingId": "OB2B",
   "iconGlyph": "HUD",
@@ -287,7 +287,11 @@
     "tankLitres": 65,
     "attitude": true,
     "acc": {
-      "comment": "The car ahead and the ACC set speed: raw * factor + offset. gap: the gap's raw value to metres, 0.1 m steps (the 1:1 reading was 10 times BMW's own on the car) (GapVehicleDrivingAhead, or DataFrontVehicle when the car sends it); rel: DataFrontVehicle's speed to km/h (without it the relative speed comes from the gap's rate); set: cruiseCtrlSpeedHUD. The car's catalog gives no units; the app logs 'car ahead raw: ...' when the values change, to calibrate these against BMW's own HUD.",
+      "comment": "The car ahead and the ACC set speed: raw * factor + offset. gap: GapVehicleDrivingAhead's raw gap to metres, 0.1 m steps (the 1:1 reading was 10 times BMW's own on the car); gapFront: DataFrontVehicle's gap, used when the car sends it, in half those steps (370 against 185 for one car on the G20); rel: DataFrontVehicle's speed to km/h (without it the relative speed comes from the gap's rate); set: cruiseCtrlSpeedHUD. The car's catalog gives no units; the app logs 'car ahead raw: ...' when the values change, to calibrate these against BMW's own HUD.",
+      "gapFront": {
+        "factor": 0.05,
+        "offset": 0
+      },
       "gap": {
         "factor": 0.1,
         "offset": 0

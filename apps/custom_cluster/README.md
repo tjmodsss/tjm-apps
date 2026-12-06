@@ -1,4 +1,78 @@
-# Custom Cluster 0.6.11 — BMW G21 / MGU iDrive 7
+# Custom Cluster 0.8.1 — BMW G21 / MGU iDrive 7
+
+
+## 0.8.1 — cover the whole KOMBI (fix after the car photos of 03.12.2026)
+
+With the map shown in the KOMBI (maps app, formerly Waze — now Google Maps — or BMW's map), BMW draws its speed and RPM scales at the top centre (200/260, 6/5 or 100/80/60) and the digital speed "0 km/h" next to the map — in COMFORT as in SPORT. The 0.8.0 side plates left all of that visible beside our dials.
+- **One black backdrop** (x 0..1920, y 0..600, one cheap effect layer, z 0) replaces the two side plates for every layout incl. 6WB. It ends above BMW's bottom strip, so the speed-limit sign, fuel gauge, range, time, gear, outside temperature and Check Control line stay visible (measured on the photos: all below y ≈ 610). Warning lights are drawn by the KOMBI above the panel slot (the (P) and the light symbols stayed on top in the photos).
+- **Centre** (new setting *Centre of the KOMBI*): *Window for the map* (default) — a rounded window x 740..1180, y 110..586 with an accent rim, clear of BMW's digital speed (ends x ≈ 700) and its top-right scale (starts x ≈ 1220); or *Closed* (all black).
+- Main page miniature shows the backdrop and the window; "Waze" renamed to maps app in the texts.
+- **Not verified on the car:** whether BMW's own graphics are fully hidden and whether Check Control pop-ups in the centre still show above the panel (Cluster Layouts lists this as unverified too). Check parked before driving with *Always*.
+
+
+## 0.8.0 — Live Cockpit in any colour, ambient light, also while driving
+
+After the owner's reference video (a G2x Live Cockpit with the whole scale in one changing colour).
+
+**New layout *Live Cockpit*.** BMW's angular G2x dial outline, open towards the map, everything in one colour with a neon glow: outline, ticks every 10 km/h / 500 rpm, labels every 20 km/h / 1000 rpm, the big digital speed with its unit and the long rule under it on the left; the big gear (P R N D / D1..D8) with the rule and the RPM on the right. The band from 0 to the value is the colour lifted towards white. Plates are black. The centre stays free for Waze / BMW map / lyrics. Outline rounded (Chaikin) and resampled to 24 equal segments, so the band and the labels follow the arc length. Original artwork, no BMW logo.
+
+**Colour from the ambient light.** *Color source → Follow ambient lighting.* The car reports only the BMW menu slot (`ComfortFunctionIuK.statusAmbientLightInteriorColour` → `FARBAUSWAHL_1..12`, read-only, polled every 5 s and on change), not RGB. Each slot has a colour in **Settings → Ambient colours** (defaults: 1 orange, 2 bronze, 3 yellow, 4 mint, 5 blue, 6 violet, 7 red, 8 ice blue, 9 white, 10 coral, 11 green, 12 pink — a guess; set them to what your car shows). A change recolours the shown layout in place. The main page shows the current slot.
+
+**Also while driving (new *Show layout in KOMBI automatically → Always*).** The layout stays on when you drive off and the app's speed replaces BMW's speedometer. Guards:
+- speed and RPM must be at most 4.5 s old (getter heartbeat now every 3 s, plus change notifications), otherwise everything is released at once and BMW's own cluster is back; it returns 3 s after fresh data;
+- if the KOMBI display service disappears (the 0.7.1 restart), it is released and stays off until the app restarts;
+- no needle sweep while moving; warning lights row and BMW's bottom strip stay free;
+- the speed is the car's speed signal (centre of gravity), which reads a few % below BMW's speedometer (BMW's reads high by law);
+- *Automatically while parked* behaves as before; a manual *Test KOMBI* still needs P.
+
+**Not verified on the car:** the new layout on the KOMBI, the ambient slot signal on this car, how fresh speed/RPM really arrive while driving, KOMBI load from 4 readout updates per second while driving. Try it parked first; switch the automatic mode off if anything looks wrong.
+
+
+## 0.7.2 — fixes after the first car test (29.11.2026)
+
+**KOMBI restarted during a 6WB test (13:33:39-41).** The start-up intro appeared at 13:33:39; at 13:33:41 the KOMBI reported `target panel: unavailable - display service not available`, the cluster went black and booted again. The intro (one 1904×548 GLSL effect with loops and many segment tests per pixel) is the prime suspect: far heavier than anything shown before on the KOMBI GPU. Measures:
+- **Intro disabled.** The setting is gone; no stored value can start it. The module stays in the repo for later bench work only.
+- **Crash guard (new).** If the panel target becomes *unavailable* while our layers are shown, everything is released at once (before: kept until the test time ran out), the reason is shown and logged, and the automatic parked mode stays paused until the app restarts. The main page shows "KOMBI restarted during a test".
+- Needle sweep and eased gauges stay: they only send two numbers per frame to the existing needle/band shaders.
+
+**Main page error "Recorder.blit: not a layer".** On the car the page surface is the HMI Recorder, which cannot blit plain pixel images (the PC preview and the 0.7.1 test used a pixel Canvas, so it passed here). The page now draws the instrument artwork with vector calls only (`paintFace` / `paintReadout` through a scale/offset proxy). The test now draws on the real Recorder and plays it back; it reproduces the 0.7.1 error with the old code.
+
+**Not verified on the car:** that 0.7.2 runs the 6WB and shared layouts without a KOMBI restart; the cause of the restart is inferred from the log timing, not proven.
+
+
+## 0.7.1 — new main page on the centre screen
+
+The main page was a text list; it is now a **to-scale live miniature of the KOMBI** with status cards beside it (`main_page.js`, centre screen only — nothing here reaches the cluster):
+- **Miniature (1920×720 at 0.55):** the selected layout with live speed/RPM, readouts and bands in the current instrument colour, cover plates with the light edge, BMW's map window (Waze / map / lyrics) and the bottom strip where they really are. 6WB shows its round faces with needles; *BMW original* shows the stock areas. During the intro the miniature shows the intro. A pill says **PREVIEW**, **IN KOMBI** or **INTRO**. On the emulator, demo values drive the miniature only.
+- **KOMBI SAFE:** Ready / Not now with the reason (selector, moving, stale data), selector · speed · RPM, data age.
+- **KOMBI STATUS:** idle hint, automatic parked mode, intro, or the running test with a countdown bar; last renderer result.
+- **INSTRUMENTS:** colour (hex + swatch), driving mode, intro and sweep setting.
+- Faces are resampled once per layout/colour and cached; a 2 Hz frame costs ~30 ms here.
+- The leftover "TEST" caption on the 6WB faces is gone (also in the KOMBI).
+- Tests: new `custom_cluster_main_page.test.js` (all 7 layouts × 6 states); the intro test no longer depends on the wall clock.
+
+
+## 0.7.0 — start-up intro, needle sweep, smooth gauges, driving-mode colours
+
+Reworked after comparing with [Cluster Layouts](https://github.com/eroobeeroo/idrive7-cluster-info/tree/main/apps/cluster_layouts) (start-up sweep, eased needles, colours per drive mode) and [bimmer-lab Cluster Themes](https://github.com/bimmer-lab/apps/tree/main/apps/cluster_themes). Ideas only; no code was copied (Cluster Layouts is PolyForm Noncommercial).
+
+**Start-up intro (new, setting *Start-up intro on KOMBI*, default "Once per car start").** When the layout appears in the KOMBI, one GPU effect plays a 7.3 s intro: a row of sparkles gathers into one magenta sparkle, bursts into a fan of light, a montage of three scenes (sunset, neon grid, night ocean), a violet haze, then the selected layout's own dial contours draw themselves in white around a glowing emblem, and it fades out over the layout while the needles sweep. All artwork is original and procedural (no images, no third-party logos or game art). "Once per car start" = once per app process (the app autostarts with the head unit); "Every time" replays it on each show; "Off" disables it.
+- Area x 8..1912, y 48..596: the top telltale row and the bottom strip stay free. **While it plays it covers the centre window** (BMW map, Waze, lyrics) — the only layer that does. It is one of our own layers, so leaving P, moving, stale data, Stop or a renderer error drops it immediately like the rest. It is dropped after 7.3 s.
+- With *Show layout in KOMBI automatically = parked*, starting the car in P shows the intro by itself after 3 s.
+
+**Needle sweep (setting, default on).** Scale bands / 6WB needles run to full scale and back (0.7 s + 0.7 s) when the layout appears; with the intro it starts under its fade-out.
+
+**Smooth gauges.** Bands and needles now ease towards the live value (~30 uniform updates/s, only scalars, only while shown) instead of jumping every 250 ms. Textures are still uploaded only when a readout changes.
+
+**Closer to OEM.** Dials are drawn 384 px (was 320) from 320 px textures (was 256): they fill the side area and stay sharp. The "… / TEST" caption is gone; the rev counter unit reads "1/min x1000".
+
+**Colours follow the driving mode.** New *Color source → Follow driving mode* (Comfort blue, Sport red, ECO PRO teal) and *6WB driving display → Follow driving mode* (Comfort/Sport/ECO). The mode is read (read-only) from FES `statusFESVehicleDynamicSwitchHMI`, the same signal as G21 Ambient. A mode change recolours the shown layout in place (face, readout, band, light edge) without rebuilding layers. Without the signal the colour stays Comfort.
+
+**Waze / map window framed.** The cover plates carry a soft accent light edge on the side facing the map, so Waze, BMW's map or Cluster Lyrics sit in a framed window between the dials. Custom Cluster still never uses the `map` target and never contends, so Waze and lyrics keep working.
+
+**Cluster Lyrics + Waze checked.** A new test runs Custom Cluster and Cluster Lyrics on one simulated render service: lyrics *exclusive* and *with Waze* (transparent footer, `guide_hold` on, non-contending) keep all their layers while the layout and intro come and go; Custom Cluster stays on `panel`, our layout keeps the centre free, and both apps stay far below the 64/96 layer limits. Combination and each app alone behave as before.
+
+**Verified here:** all unit tests; every new/changed shader (intro for all layouts, bands, cover plates, 6WB needle) compiled, linked and rendered with a real GLSL ES 1.00 compiler (Mesa); an emulated 1920×720 preview of the full intro. **Not verified on the car:** intro and sweep on the real KOMBI GPU, frame rate of the intro, whether Waze/lyrics reappear cleanly right after the intro, the FES signal on this car. The parked-only rule (P, < 0.5 km/h, fresh speed + RPM) is unchanged — nothing is shown while driving.
 
 
 ## 0.6.11 — Blitzer Status moves to its own app

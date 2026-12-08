@@ -1,7 +1,41 @@
-# MGU Video Hub 0.3.0 (experimental)
+# MGU Video Hub 0.3.3 (experimental)
 
 An independent BMW iDrive 7 / MGU video app in `NamelsMissing/mgu-apps`.
 UI language: English. It never writes to vehicle control units.
+
+## What changed in 0.3.3
+
+- **YouTube is built in:** Video Hub now requires the Store tool `mgu-video-ytdlp` 1.1.0, so the
+  Store installs yt-dlp with it. The tool brings its own JavaScript engine (QuickJS-ng) for YouTube's
+  challenges and needs only `mgu-python` from the Store's own source: **no extra source to add.**
+  Node.js 22 is used instead when it is installed (faster).
+- Not yet run on a car: a YouTube lookup with QuickJS on the MGU's CPU.
+
+## What changed in 0.3.2
+
+- **YouTube links can play now:** the new, optional Store tool **Video Hub YouTube
+  (yt-dlp)** (`mgu-video-ytdlp`, [native/video-ytdlp](../../native/video-ytdlp/README.md))
+  brings yt-dlp 2026.12.06. It runs in the Store's Python 3.12 (`mgu-python`) and solves
+  YouTube's JavaScript challenges in Node.js 22 (`jap-node22`), the way RideTube does.
+  Video Hub finds it in `/var/opt/mgu-video-ytdlp/current/`.
+- **To use it:** add the source `JustAnotherPU/mgu-apps` (Releases) once in the MGU Store
+  (it publishes `jap-node22`), then install *Video Hub YouTube (yt-dlp)* from this source.
+  Local videos need none of this, so Video Hub does not require the tool.
+- The YouTube lookup may now take up to 60 s (was 25 s): starting Python and solving the
+  challenge on the MGU's CPU takes longer than on a PC.
+- Not yet run on a car: the tool, and how long a lookup takes there.
+
+## What changed in 0.3.1
+
+- **FFmpeg comes with the app** ([issue #23](https://github.com/NamelsMissing/mgu-apps/issues/23)):
+  until now Video Hub expected an `ffmpeg` on the head unit, which no iDrive 7 has, so
+  the Connection page said *ffmpeg: Not installed* and nothing played. The Store now
+  installs the new tool **`mgu-video-ffmpeg`** with Video Hub: a static x86-64 FFmpeg
+  7.1.6 built for exactly what the app uses ([native/video-ffmpeg](../../native/video-ffmpeg/README.md)),
+  under `/var/opt/mgu-video-ffmpeg/current/`. Video Hub looks there after its `PATH`
+  and `data/bin`. Update Video Hub in the Store; nothing to copy by hand.
+- **yt-dlp is not part of this version** (since 0.3.2: optional tool, see above).
+- Not yet run on a car: decoding speed of the software decoder on the MGU's CPU.
 
 ## What changed in 0.3.0
 
@@ -155,11 +189,11 @@ A/V offset after a pause need a check in the car.
 
 ## Important requirements / what has not been verified
 
-The OAP Node 8 application runtime itself **cannot decode video**. The app
-needs a compatible **`ffmpeg` executable on the head unit**, accessible to the
-app's unprivileged user; it does not install, download or modify system codecs.
-`ffmpeg`, `yt-dlp` and `aplay` are looked up in the app's `PATH` and then in
-the app's own `data/bin` folder (whether the head unit allows executing files
+The OAP Node 8 application runtime itself **cannot decode video**. Since 0.3.1 the
+Store installs the decoder with the app (tool `mgu-video-ffmpeg`, a static FFmpeg in
+`/var/opt/mgu-video-ffmpeg/current/`); it does not modify system codecs.
+`ffmpeg`, `yt-dlp` and `aplay` are looked up in the app's `PATH`, then in
+the app's own `data/bin` folder and then in that tool folder (whether the head unit allows executing files
 from there has not been verified); `MGU_FFMPEG` and `MGU_YTDLP` override the
 names.
 The renderer must report native `video` capability (`mgu-renderd` / mgu-render

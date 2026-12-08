@@ -24,7 +24,7 @@ mgu.run({
     async start(ctx) {
         const log = ctx.log;
         const ui = makeUi(G, kitCanvas);
-        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.3.0');
+        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.3.3');
         const record = (level, event, detail) => diagnostics.add(level, event, detail);
         const guard = new ParkedGuard();
         const links = new LinkStore(ctx.dataDir);
@@ -33,7 +33,9 @@ mgu.run({
         const mirror = new ScreenMirror({log, onEvent:record});
         const video = new VideoBridge(log, {
             onFrame: (frame, w, h) => mirror.frame(frame, w, h),
-            toolDirs: [path.join(ctx.dataDir, 'bin')],
+            // The Store tools mgu-video-ffmpeg and mgu-video-ytdlp (both installed with Video Hub)
+            // after PATH and the app's own data/bin.
+            toolDirs: [path.join(ctx.dataDir, 'bin'), '/var/opt/mgu-video-ffmpeg/current', '/var/opt/mgu-video-ytdlp/current'],
             proxyProvider: () => uplink.ownLease() ? uplink.proxyUrl : null,
             mediaProxyProvider: () => uplink.ownLease() ? uplink.mediaProxyUrl : null,
             onEvent: record,
@@ -255,8 +257,8 @@ mgu.run({
                     value:guard.allowed() ? 'Parked  ·  playback allowed' : guard.hint()},
                 {name:'Video renderer', state:gpuReady() ? 'ok' : 'bad',
                     value:gpuReady() ? 'Ready' : ctx.settings.get('renderer') === 'software' ? 'Off: Settings > Renderer is set to Software' : 'Not available (needs idrive7-renderd 2.1.6+)'},
-                {name:'ffmpeg', state:video.ffmpeg ? 'ok' : 'bad', value:video.ffmpeg || 'Not installed: no video can be decoded'},
-                {name:'yt-dlp', state:video.resolver ? 'ok' : 'wait', value:video.resolver || 'Not installed: YouTube links cannot be played'},
+                {name:'ffmpeg', state:video.ffmpeg ? 'ok' : 'bad', value:video.ffmpeg || 'Missing: update Video Hub in the MGU Store (installs mgu-video-ffmpeg)'},
+                {name:'yt-dlp', state:video.resolver ? 'ok' : 'wait', value:video.resolver || 'Missing: update Video Hub in the MGU Store (installs mgu-video-ytdlp)'},
                 {name:'Internet', state:up && uplink.proxyUrl && uplink.mediaProxyUrl ? 'ok' : 'wait', value:uplink.status()},
                 {name:'Audio', state:!audio ? 'off' : video.aplay ? 'ok' : 'bad',
                     value:!audio ? 'Off (Settings > Audio output)' : video.aplay ? 'ALSA  ·  ' + video.aplay : 'aplay is missing: playback stays silent'},

@@ -53,6 +53,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python3 kit/tools/build.py live_data --preview-only
+      - run: node kit/tools/test_hmi_language.js
       - run: node kit/tools/test_runtime.js
       - run: node kit/tools/test_carclock.js
       - run: node kit/tools/test_dids.js
@@ -63,6 +65,7 @@ jobs:
       - run: node kit/tools/test_widget_fixes.js
       - run: node kit/tools/test_warmup.js
       - run: node kit/tools/test_draggy.js
+      - run: node kit/tools/test_dyno.js
       - run: node kit/tools/test_brake_test.js
       - run: node kit/tools/test_gforce.js
       - run: node kit/tools/test_gforce_recorder.js
@@ -72,6 +75,7 @@ jobs:
       - run: node kit/tools/test_service_engine.js
       - run: node kit/tools/test_service_more.js
       - run: node kit/tools/test_car_vitals.js
+      - run: node kit/tools/test_car_vitals_tpms.js
       - run: node kit/tools/test_blend.js
       - run: node kit/tools/test_car_gear.js
       - run: node kit/tools/test_dtc_idle.js
@@ -107,6 +111,7 @@ jobs:
       - run: node kit/tools/test_coldstarts.js
       - run: node kit/tools/test_drivelog.js
       - run: node kit/tools/test_wheelspin.js
+      - run: node kit/tools/test_wheel.js
       - run: node kit/tools/test_xdrive_live.js
       - run: node kit/tools/test_zh.js
       - run: node kit/tools/test_widget_unicode.js
@@ -155,6 +160,7 @@ jobs:
       - run: node kit/tools/test_redline_features.js
       - run: node kit/tools/test_coldstarts.js
       - run: node kit/tools/test_wheelspin.js
+      - run: node kit/tools/test_wheel.js
       - run: node kit/tools/test_fastkw.js
       - run: node kit/tools/test_redline_fuel.js
       - run: node kit/tools/test_redline_iat.js

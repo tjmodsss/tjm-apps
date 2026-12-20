@@ -80,22 +80,25 @@ function sized(href, px) { return String(href).replace(/\/\d+x\d+(bb)?(-\d+)?\.(
  * in the alpha. From G's Music (nickgcode/idrive7-apps, MIT). Returns { px, avg: [r, g, b] }.
  */
 function squareResample(src, sw, sh, n, r) {
+    // (Dec 18: each column's source and weight worked out once, not per row; the same arithmetic, ~2x faster)
     const side = Math.min(sw, sh), ox = (sw - side) / 2, oy = (sh - side) / 2;
-    const out = new Uint8Array(n * n * 4), k = side / n;
+    const out = new Uint8Array(n * n * 4), k = side / n, X0 = new Int32Array(n), WX = new Float32Array(n);
+    for (let x = 0; x < n; x++) { const fx = Math.max(0, Math.min(sw - 1.001, ox + (x + 0.5) * k - 0.5)); X0[x] = fx | 0; WX[x] = fx - (fx | 0); }
     let sr = 0, sg = 0, sb = 0;
     for (let y = 0; y < n; y++) {
-        const fy = Math.max(0, Math.min(sh - 1.001, oy + (y + 0.5) * k - 0.5)), y0 = fy | 0, wy = fy - y0;
+        const fy = Math.max(0, Math.min(sh - 1.001, oy + (y + 0.5) * k - 0.5)), y0 = fy | 0, wy = fy - y0, row = y0 * sw * 4;
+        const cy = r > 0 ? (y < r ? r : y >= n - r ? n - r : -1) : -1;
         for (let x = 0; x < n; x++) {
-            const fx = Math.max(0, Math.min(sw - 1.001, ox + (x + 0.5) * k - 0.5)), x0 = fx | 0, wx = fx - x0;
-            const a = (y0 * sw + x0) * 4, b = a + 4, c = a + sw * 4, d = c + 4, o = (y * n + x) * 4;
-            for (let ch = 0; ch < 3; ch++) {
-                out[o + ch] = (src[a + ch] * (1 - wx) + src[b + ch] * wx) * (1 - wy) + (src[c + ch] * (1 - wx) + src[d + ch] * wx) * wy;
-            }
+            const wx = WX[x], a = row + X0[x] * 4, b = a + 4, c = a + sw * 4, d = c + 4, o = (y * n + x) * 4;
+            const v0 = (src[a] * (1 - wx) + src[b] * wx) * (1 - wy) + (src[c] * (1 - wx) + src[d] * wx) * wy;
+            const v1 = (src[a + 1] * (1 - wx) + src[b + 1] * wx) * (1 - wy) + (src[c + 1] * (1 - wx) + src[d + 1] * wx) * wy;
+            const v2 = (src[a + 2] * (1 - wx) + src[b + 2] * wx) * (1 - wy) + (src[c + 2] * (1 - wx) + src[d + 2] * wx) * wy;
+            out[o] = v0; out[o + 1] = v1; out[o + 2] = v2;
             sr += out[o]; sg += out[o + 1]; sb += out[o + 2];
             let al = 255;
-            if (r > 0) {
-                const cx = x < r ? r : x >= n - r ? n - r : -1, cy = y < r ? r : y >= n - r ? n - r : -1;
-                if (cx >= 0 && cy >= 0) {
+            if (cy >= 0) {
+                const cx = x < r ? r : x >= n - r ? n - r : -1;
+                if (cx >= 0) {
                     const dx = x + 0.5 - cx, dy = y + 0.5 - cy, dist = Math.sqrt(dx * dx + dy * dy);
                     al = Math.round(255 * Math.max(0, Math.min(1, r - dist + 0.5)));
                 }
@@ -108,8 +111,10 @@ function squareResample(src, sw, sh, n, r) {
 }
 
 /** One box-blur pass of channel data (w x h floats, 3 channels interleaved) along x, then along y. */
+let boxTmp = null;   // (Dec 18) one scratch buffer for every pass, not a new one each time (the GC was ~15 % of the work)
 function boxPass(c, w, h, r) {
-    const tmp = new Float32Array(c.length), win = 2 * r + 1;
+    if (!boxTmp || boxTmp.length < c.length) boxTmp = new Float32Array(c.length);
+    const tmp = boxTmp, win = 2 * r + 1;
     for (let y = 0; y < h; y++) {
         for (let ch = 0; ch < 3; ch++) {
             let acc = 0;
@@ -161,12 +166,52 @@ function backdrop(px, n, w, h, turned) {
 }
 
 /**
+ * Both page backdrops at once (Dec 18): the band built at half size with half the blur radius, then scaled up
+ * smoothly (mean difference 0.3 of 255 from backdrop(), invisible under a radius-18 blur), and the turned one is
+ * that picture rotated 180 degrees (the cover upside down and mirrored, the band centred: the same picture). ~3x
+ * less work than two backdrop() calls. [blur, blur2].
+ */
+function backdrops(px, n, w, h) {
+    const hw = w >> 1, hh = h >> 1, k = n / hw, oy = (n - hh * k) / 2, c = new Float32Array(hw * hh * 3);
+    for (let y = 0; y < hh; y++) {
+        const y0 = oy + y * k, y1 = y0 + k;
+        for (let x = 0; x < hw; x++) {
+            // the average of the source pixels under this one (a 2.4 px step: a 3 x 3 sample), not one pixel
+            let r = 0, g = 0, b = 0, m = 0;
+            for (let sy = Math.floor(y0); sy < y1; sy += 1.2) for (let sx = Math.floor(x * k); sx < (x + 1) * k; sx += 1.2) {
+                const s = ((Math.min(n - 1, sy | 0)) * n + Math.min(n - 1, sx | 0)) * 4; r += px[s]; g += px[s + 1]; b += px[s + 2]; m++;
+            }
+            const o = (y * hw + x) * 3; c[o] = r / m; c[o + 1] = g / m; c[o + 2] = b / m;
+        }
+    }
+    for (let i = 0; i < 3; i++) boxPass(c, hw, hh, BLUR / 2);
+    const a = new Uint8Array(w * h * 4), t = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) {
+        const fy = Math.min(hh - 1.001, Math.max(0, (y + 0.5) / 2 - 0.5)), y0 = fy | 0, wy = fy - y0;
+        for (let x = 0; x < w; x++) {
+            const fx = Math.min(hw - 1.001, Math.max(0, (x + 0.5) / 2 - 0.5)), x0 = fx | 0, wx = fx - x0;
+            const i00 = (y0 * hw + x0) * 3, i01 = i00 + 3, i10 = i00 + hw * 3, i11 = i10 + 3;
+            const R = (c[i00] * (1 - wx) + c[i01] * wx) * (1 - wy) + (c[i10] * (1 - wx) + c[i11] * wx) * wy;
+            const G = (c[i00 + 1] * (1 - wx) + c[i01 + 1] * wx) * (1 - wy) + (c[i10 + 1] * (1 - wx) + c[i11 + 1] * wx) * wy;
+            const B = (c[i00 + 2] * (1 - wx) + c[i01 + 2] * wx) * (1 - wy) + (c[i10 + 2] * (1 - wx) + c[i11 + 2] * wx) * wy;
+            const l = 0.3 * R + 0.59 * G + 0.11 * B;
+            let r = (l + (R - l) * SATURATE) * DIM, g = (l + (G - l) * SATURATE) * DIM, b = (l + (B - l) * SATURATE) * DIM;
+            r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; b = b < 0 ? 0 : b > 255 ? 255 : b;
+            const o = (y * w + x) * 4, q = ((h - 1 - y) * w + (w - 1 - x)) * 4;
+            a[o] = r; a[o + 1] = g; a[o + 2] = b; a[o + 3] = 255;
+            t[q] = r; t[q + 1] = g; t[q + 2] = b; t[q + 3] = 255;
+        }
+    }
+    return [a, t];
+}
+/**
  * Apple Music's flowing background is the cover's colours swirling, not one blurred picture sliding: the colour
  * blobs. Nine patches of the cover (a 3 x 3 grid, each half the cover wide) are compared by their average colour and
  * the BLOB_N most different are kept (the first is the most colourful); each is blurred, lifted like the backdrop
  * (a little brighter) and faded to clear towards a soft round edge. RGBA bytes, BLOB_PX square, straight alpha.
  */
 const BLOB_PX = 128, BLOB_N = 4;
+let blobFade = null;
 function blobs(px, n) {
     const side = Math.round(n / 2), spots = [];
     for (let gy = 0; gy < 3; gy++) for (let gx = 0; gx < 3; gx++) {
@@ -183,7 +228,10 @@ function blobs(px, n) {
         spots.forEach((sp) => { if (picked.indexOf(sp) >= 0) return; const d = Math.min.apply(null, picked.map((q) => dist(q, sp))); if (d > bestD) { bestD = d; best = sp; } });
         picked.push(best);
     }
-    const B = BLOB_PX, k = side / B;
+    const B = BLOB_PX, k = side / B, hb = (B - 1) / 2;
+    // (Dec 18) the round fade is the same for every blob: worked out once; the lift inline, not a closure a pixel
+    if (!blobFade) { blobFade = new Uint8Array(B * B); for (let y = 0; y < B; y++) for (let x = 0; x < B; x++) { const d = Math.min(1, Math.hypot(x - hb, y - hb) / hb), f = 1 - d * d * (3 - 2 * d); blobFade[y * B + x] = Math.round(255 * Math.pow(f, 1.4)); } }
+    const SA = SATURATE * 1.15, DI = DIM * 1.25;
     return picked.map((sp) => {
         const c = new Float32Array(B * B * 3);
         for (let y = 0; y < B; y++) for (let x = 0; x < B; x++) {
@@ -192,12 +240,12 @@ function blobs(px, n) {
             c[o] = px[s]; c[o + 1] = px[s + 1]; c[o + 2] = px[s + 2];
         }
         for (let i = 0; i < 3; i++) boxPass(c, B, B, 9);
-        const out = new Uint8Array(B * B * 4), h = (B - 1) / 2;
-        for (let y = 0; y < B; y++) for (let x = 0; x < B; x++) {
-            const o = (y * B + x) * 3, q = (y * B + x) * 4, r0 = c[o], g0 = c[o + 1], b0 = c[o + 2], l = 0.3 * r0 + 0.59 * g0 + 0.11 * b0;
-            const v = (u) => Math.max(0, Math.min(255, (l + (u - l) * SATURATE * 1.15) * DIM * 1.25));
-            const d = Math.min(1, Math.hypot(x - h, y - h) / h), f = 1 - d * d * (3 - 2 * d);   // no visible rim: fades from the middle out
-            out[q] = v(r0); out[q + 1] = v(g0); out[q + 2] = v(b0); out[q + 3] = Math.round(255 * Math.pow(f, 1.4));
+        const out = new Uint8Array(B * B * 4);
+        for (let i = 0, o = 0, q = 0; i < B * B; i++, o += 3, q += 4) {
+            const r0 = c[o], g0 = c[o + 1], b0 = c[o + 2], l = 0.3 * r0 + 0.59 * g0 + 0.11 * b0;
+            const r = (l + (r0 - l) * SA) * DI, g = (l + (g0 - l) * SA) * DI, b = (l + (b0 - l) * SA) * DI;
+            out[q] = r < 0 ? 0 : r > 255 ? 255 : r; out[q + 1] = g < 0 ? 0 : g > 255 ? 255 : g; out[q + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+            out[q + 3] = blobFade[i];   // no visible rim: fades from the middle out
         }
         return out;
     });
@@ -220,6 +268,18 @@ class Artwork {
         this.want = { k: null, since: 0 };
         this.ver = 0;                // bumped whenever a cover becomes ready (the screen uploads it once)
         if (this.opts.dir) { try { require('fs').mkdirSync(this.opts.dir); } catch (e) { /* there */ } }
+        // (Dec 15) an app with quickOnly kept block-average (1/8 size) pixels as covers until now: those go, once
+        if (this.opts.dir && this.opts.quickOnly) {
+            const fs = require('fs'), path = require('path'), mark = path.join(this.opts.dir, '.kept-v2');
+            if (!fs.existsSync(mark)) {
+                let k = 0;
+                try { fs.readdirSync(this.opts.dir).forEach((x) => { if (/\.rgba\.z$/.test(x)) { try { fs.unlinkSync(path.join(this.opts.dir, x)); k++; } catch (e) { /* */ } } }); } catch (e) { /* */ }
+                try { fs.writeFileSync(mark, '1'); } catch (e) { /* */ }
+                this.log.info('artwork: ' + k + ' kept covers made from block averages removed (blurry)');
+            }
+        }
+        // the decoder process started early (its start is the only slow part), not at the first skip
+        if (this.opts.offload) { const t = setTimeout(() => this._child(), 4000); if (t.unref) t.unref(); }
     }
 
     static key(track) { return norm(track.title) + '|' + norm(track.artist) + '|' + norm(track.album); }
@@ -237,22 +297,27 @@ class Artwork {
             try {
                 if (require('fs').statSync(track.cover).mtime.getTime() > e.carMtime + 200) {
                     this.busy.add(k + '#car');
-                    this._fromCar(track, this._file(k)).then((v) => { if (v && !v.skipped) this._put(k, v); }, () => {}).then(() => this.busy.delete(k + '#car'));
+                    this._fromCar(track, this._file(k)).then((v) => { if (v && !v.skipped) this._put(k, v); }, () => {}).then(() => this.busy.delete(k + '#car'), () => this.busy.delete(k + '#car'));
                 }
             } catch (x) { /* gone */ }
         }
         // a cover from iTunes or the disk while the car has its own file: the car's wins (it's what Apple Music shows)
-        if (e && e.state === 'ready' && e.src !== 'car' && track.cover && e.carTried !== track.cover && !this.busy.has(k + '#car')) {
+        // (opts.trustReady, Car Lyrics, Dec 18: not when the cover in hand is the car's own picture kept on disk, or
+        // iTunes' for this exact album, which is what CarPlay shows: decoding the car's file again was the stall on
+        // every skip to a prepared song)
+        const trusted = this.opts.trustReady && e && (e.fromCar || e.albumMatch);
+        if (e && e.state === 'ready' && e.src !== 'car' && track.cover && e.carTried !== track.cover && !this.busy.has(k + '#car') && !trusted) {
             e.carTried = track.cover;
+            this.log.info('artwork: the car\'s own file replaces the ' + e.src + ' cover' + (e.albumMatch === false ? ' (another album\'s)' : ''));
             this.busy.add(k + '#car');
-            this._fromCar(track, this._file(k)).then((v) => { if (v && !v.skipped) this._put(k, v); }, () => {}).then(() => this.busy.delete(k + '#car'));
+            this._fromCar(track, this._file(k)).then((v) => { if (v && !v.skipped) this._put(k, v); }, () => {}).then(() => this.busy.delete(k + '#car'), () => this.busy.delete(k + '#car'));
         }
         // no cover (offline, iTunes failed) and the car may have written this song's picture since: look again (every 2 s)
         if (e && (e.state === 'error' || e.state === 'missing') && now - (e.carScanAt || 0) > 2000 && !this.busy.has(k + '#car') &&
             this.want.k === k && (now - this.want.since < 60000 || now - (e.carScanAt || 0) > 5000)) {   // (then every 5 s, the whole song)
             e.carScanAt = now;
             this.busy.add(k + '#car');
-            this._fromCar(track, this._file(k)).then((v) => { if (v && !v.skipped) this._put(k, v); }, () => {}).then(() => this.busy.delete(k + '#car'));
+            this._fromCar(track, this._file(k)).then((v) => { if (v && !v.skipped) this._put(k, v); }, () => {}).then(() => this.busy.delete(k + '#car'), () => this.busy.delete(k + '#car'));
         }
         if (e && !again && !(e.state === 'error' && now - e.at > RETRY_MS) && !(e.state === 'missing' && now - e.at > MISSING_MS)) return e;
         if (this.want.k !== k) this.want = { k: k, since: now - (now - this.want.since >= SKIP_MS ? SETTLE_MS : 0) };
@@ -262,10 +327,14 @@ class Artwork {
         const waitCar = this.sawCover && !track.cover && now - this.want.since < CAR_WAIT_MS;
         if (!this.busy.has(k) && this.busy.size < 2 && settled && !waitCar) {
             this.busy.add(k);
-            this._load(track).then((v) => this._put(k, v), (err) => {
+            // (always let go of the lookup: Dec 10, Aref: after a couple of skips ETA Bar showed no covers until the app
+            // restarted. A song skipped past while shown natively loads to null; _put(null) threw, the .then that let go
+            // never ran, and two such songs kept busy full for good, so no song was looked up again)
+            const done = () => this.busy.delete(k);
+            this._load(track).then((v) => { if (v) this._put(k, v); }, (err) => {
                 this.log.warn('artwork: ' + (err && err.message));
                 this._put(k, { state: 'error', at: Date.now(), cover0: track.cover });
-            }).then(() => this.busy.delete(k));
+            }).then(done, done);
         }
         return e || { state: 'loading' };
     }
@@ -281,13 +350,19 @@ class Artwork {
         if ((e && (e.state === 'ready' || e.state === 'missing')) || this.busy.has(k) || this.busy.size > 0) return;
         this.busy.add(k);
         const t0 = Date.now();
-        this._load(Object.assign({}, track, { cover: null })).then((v) => {
-            if (!this.cache.has(k) || this.cache.get(k).state !== 'ready') this._put(k, v);
+        const done = () => this.busy.delete(k);
+        this._load(Object.assign({}, track, { cover: null }), true).then((v) => {
+            if (!v) return;
+            // (Dec 18: its own quick soft picture, put on the way, counted as 'ready' and the sharp one was dropped: the
+            // skip then found the soft one and decoded the car's file all over again)
+            const had = this.cache.get(k);
+            if (!had || had.state !== 'ready' || had.soft) this._put(k, v);
             this.log.info('artwork: next song ready ahead in ' + (Date.now() - t0) + ' ms ("' + track.title + '")');
-        }, (err) => this.log.info('artwork: next song not loaded ahead: ' + (err && err.message))).then(() => this.busy.delete(k));
+        }, (err) => this.log.info('artwork: next song not loaded ahead: ' + (err && err.message))).then(done, done);
     }
 
     _put(k, v) {
+        if (!v) return;                 // (nothing for a song skipped past)
         if (v.state === 'ready') v.ver = ++this.ver;
         this.cache.delete(k);
         this.cache.set(k, v);
@@ -296,25 +371,27 @@ class Artwork {
 
     _file(k) { return this.opts.dir ? require('path').join(this.opts.dir, require('crypto').createHash('sha1').update('v2|' + k).digest('hex').slice(0, 16) + '.jpg') : null; }
 
-    async _load(track) {
+    async _load(track, ahead) {
         const fs = require('fs'), f = this._file(Artwork.key(track)), t0 = Date.now();
         // decoded before: its pixels, no decode
         const fAlt = this._file(norm(track.title) + '|' + norm(track.artist) + '|');
         // the homelab's pack first: both apps (Car Lyrics, ETA Bar) get it the same, while each app's own cache may hold an
         // older iTunes pick (Dec 2, Aref: ETA's music widget showed other covers than Car Lyrics)
         for (const g of [fAlt, f]) {
-            const v = g && this._raw(g);
-            if (v) { v.src = 'disk'; this.log.info('artwork: decoded cover' + (g === f ? '' : ' from the pack') + ' in ' + (Date.now() - t0) + ' ms'); return v; }
+            const v = g && await this._rawAsync(g);
+            if (v) { v.src = 'disk'; v.fromCar = g === f && fs.existsSync(f + '.car'); v.albumMatch = g === f && fs.existsSync(f + '.album'); this.log.info('artwork: decoded cover' + (g === f ? '' : ' from the pack') + (v.fromCar ? ' (the car\'s own)' : '') + ' in ' + (Date.now() - t0) + ' ms'); return v; }
         }
         // the car's own copy of the phone's artwork (offline; the file can come a moment after the metadata)
-        const car = await this._fromCar(track, f);
+        // (ahead: the next song, Dec 18: never the car's folder, which only ever holds the song playing now; a prefetch
+        // that ran just as the car wrote this song's file gave the next song this song's picture)
+        const car = ahead ? null : await this._fromCar(track, f);
         // (a song skipped past while shown natively: nothing more for it, no iTunes search; Dec 9: 4-13 s searches
         // for songs already gone, on the hub's one thread)
         if (car && car.skipped) return null;
         if (car) return car;
         // the homelab's pack keeps covers by title and artist only (no album): that file too
-        if (f && !fs.existsSync(f) && fAlt && fs.existsSync(fAlt)) { try { const buf = fs.readFileSync(fAlt); await this._quick(track, buf, 'disk'); const v = this.fromJpeg(buf, f); v.src = 'disk'; this.log.info('artwork: from the pack in ' + (Date.now() - t0) + ' ms'); return v; } catch (e) { /* unreadable */ } }
-        if (f) { try { const buf = fs.readFileSync(f); await this._quick(track, buf, 'disk'); const v = this.fromJpeg(buf, f); v.src = 'disk'; this.log.info('artwork: from disk in ' + (Date.now() - t0) + ' ms'); return v; } catch (e) { /* not cached */ } }
+        if (f && !fs.existsSync(f) && fAlt && fs.existsSync(fAlt)) { try { const buf = fs.readFileSync(fAlt); const cur = this.cache.get(Artwork.key(track)); const v = (await this._both(track, buf, f, 'disk', !(cur && cur.state === 'ready'))) || (await this._quick(track, buf, 'disk'), await this._decode(buf, { f: f, reuse: this._soft(track) })); v.src = 'disk'; this.log.info('artwork: from the pack in ' + (Date.now() - t0) + ' ms'); return v; } catch (e) { /* unreadable */ } }
+        if (f) { try { const buf = fs.readFileSync(f); const cur = this.cache.get(Artwork.key(track)); const v = (await this._both(track, buf, f, 'disk', !(cur && cur.state === 'ready'))) || (await this._quick(track, buf, 'disk'), await this._decode(buf, { f: f, reuse: this._soft(track) })); v.src = 'disk'; v.fromCar = fs.existsSync(f + '.car'); v.albumMatch = fs.existsSync(f + '.album'); this.log.info('artwork: from disk in ' + (Date.now() - t0) + ' ms'); return v; } catch (e) { /* not cached */ } }
         const term = [LyricsLib.baseTitle(track.title), String(track.artist || '').split(/,|&/)[0]].join(' ');
         const q = querystring.stringify({ term: term, media: 'music', entity: 'song', limit: 10 });
         const r = await this.request('GET', 'itunes.apple.com', '/search?' + q, { Accept: 'application/json' });
@@ -336,10 +413,13 @@ class Artwork {
         const t1 = Date.now(), u = url.parse(sized(best.artworkUrl100, this.opts.px));
         const img = await this.request('GET', u.hostname, u.path, {});
         if (img.status !== 200) throw new Error('artwork HTTP ' + img.status);
-        await this._quick(track, img.body, 'itunes');
-        const t2 = Date.now(), v = this.fromJpeg(img.body, f);
+        const t2 = Date.now(), cur = this.cache.get(Artwork.key(track));
+        const v = (await this._both(track, img.body, f, 'itunes', !(cur && cur.state === 'ready'))) || (await this._quick(track, img.body, 'itunes'), await this._decode(img.body, { f: f, reuse: this._soft(track) }));
         v.src = 'itunes';
-        if (f) this._save(f, img.body);
+        // (exact: norm() drops '(Deluxe)', '[Remastered]', and those editions often have their own cover)
+        const exact = (x) => (LyricsLib.foldAscii || LyricsLib.fold)(String(x || '')).toLowerCase().replace(/\s+/g, ' ').trim();
+        v.albumMatch = !!(track.album && best && exact(best.collectionName) === exact(track.album));
+        if (f) this._save(f, img.body, false, v.albumMatch);
         this.log.info('artwork: ready in ' + (Date.now() - t0) + ' ms (search ' + (t1 - t0) + ', image ' + (t2 - t1) + ', decode ' + (Date.now() - t2) + ')');
         return v;
     }
@@ -415,18 +495,25 @@ class Artwork {
                     // a soft cover first (Dec 6: each 8x8 block's average, ~2.3x faster to decode than the whole JPEG),
                     // shown at once; the sharp one replaces it a moment later, as BMW's widget shows its cover in ~1 s
                     const k = Artwork.key(track), cur = this.cache.get(k);
-                    if (this.opts.quick !== false && !(cur && cur.state === 'ready' && cur.src === 'car' && !cur.soft)) {
+                    const both = await this._both(track, buf, f, 'car', !(cur && cur.state === 'ready' && cur.src === 'car' && !cur.soft), { carPath: track.cover, carMtime: st.mtime.getTime() });
+                    if (both) {
+                        both.src = 'car'; both.carPath = track.cover; both.carMtime = st.mtime.getTime();
+                        if (f) this._save(f, buf, true);
+                        this.log.info('artwork: from the car in ' + (Date.now() - t0) + ' ms (decoder process)');
+                        return both;
+                    }
+                    if (this.opts.quick !== false && !this._quickOnly() && !(cur && cur.state === 'ready' && cur.src === 'car' && !cur.soft)) {
                         try {
-                            const q = this.quickFromJpeg(buf);
+                            const q = await this._decode(buf, { dcOnly: true });
                             q.src = 'car'; q.soft = true; q.carPath = track.cover; q.carMtime = st.mtime.getTime();
                             this._put(k, q);
                             this.log.info('artwork: quick cover from the car in ' + (Date.now() - t0) + ' ms');
-                            await new Promise((ok) => setTimeout(ok, 40));      // (the app draws it before the full decode)
+                            await new Promise((ok) => setTimeout(ok, this._wait(40)));      // (the app draws it before the full decode; Car Lyrics: after a flip)
                         } catch (e) { /* the full decode below */ }
                     }
-                    const v = this.fromJpeg(buf, f);
+                    const v = await this._decode(buf, { f: f, reuse: this._soft(track) });
                     v.src = 'car'; v.carPath = track.cover; v.carMtime = st.mtime.getTime();
-                    if (f) this._save(f, buf);
+                    if (f) this._save(f, buf, true);
                     this.log.info('artwork: from the car in ' + (Date.now() - t0) + ' ms');
                     return v;
                 }
@@ -436,8 +523,15 @@ class Artwork {
         return null;
     }
 
-    _save(f, buf) {
-        try { require('fs').writeFileSync(f, buf); } catch (e) { /* quota or full disk: no cache */ }
+    _save(f, buf, fromCar, albumMatch) {
+        try {
+            const fs = require('fs'), mark = (ext, on) => { if (on) fs.writeFileSync(f + ext, ''); else try { fs.unlinkSync(f + ext); } catch (e) { /* none */ } };
+            fs.writeFileSync(f, buf);
+            this._noteOwn(f, buf.length);
+            // (Dec 18) the car's own picture, or iTunes' for this exact album: marked, so a later play of this song,
+            // read back from the disk, can still trust it (opts.trustReady)
+            mark('.car', !!fromCar); mark('.album', !!albumMatch);
+        } catch (e) { /* quota or full disk: no cache */ }
         this._trim();
     }
 
@@ -445,8 +539,12 @@ class Artwork {
     _raw(f) {
         const fs = require('fs'), n = this.opts.px;
         try {
-            const px = require('zlib').inflateSync(fs.readFileSync(f.replace(/\.jpg$/, '.' + n + '.rgba.z')));
-            if (px.length === n * n * 4) return this.fromPixels(new Uint8Array(px.buffer, px.byteOffset, px.length));
+            const t0 = Date.now(), px = require('zlib').inflateSync(fs.readFileSync(f.replace(/\.jpg$/, '.' + n + '.rgba.z')));
+            if (px.length === n * n * 4) {
+                const t1 = Date.now(), e = this.fromPixels(new Uint8Array(px.buffer, px.byteOffset, px.length));
+                this.log.info('artwork timing: kept pixels, read and unpack ' + (t1 - t0) + ' ms' + (this.opts.blur ? ', backdrops ' + (Date.now() - t1) + ' ms' : ''));
+                return e;
+            }
         } catch (e) { /* not kept */ }
         return null;
     }
@@ -455,60 +553,218 @@ class Artwork {
      * Our own files in the covers folder kept under OWN_MAX (the app's disk quota; see OWN_MAX), newest kept; the
      * homelab's files (another owner) are never touched. Old uncompressed .rgba files (0.16.x) always go.
      */
+    /**
+     * Our own files in the covers folder: a list kept beside them (.own.json: name, bytes, when), so trimming never
+     * lists or stats the folder (Dec 20: the homelab pack fills it with thousands of files; the once-a-minute scan
+     * froze the app 4.5-4.9 s on the car, and it took the pack's files for ours, as they're the app's user's, and
+     * deleted them past 5 MB). Files from before the list aren't ours to count: they stay.
+     */
+    _ownList() {
+        if (this._own) return this._own;
+        try { this._own = JSON.parse(require('fs').readFileSync(require('path').join(this.opts.dir, '.own.json'), 'utf8')); } catch (e) { this._own = []; }
+        if (!Array.isArray(this._own)) this._own = [];
+        return this._own;
+    }
+    _noteOwn(f, bytes) {
+        if (!this.opts.dir) return;
+        const L = this._ownList(), n = require('path').basename(f), i = L.findIndex((x) => x.n === n);
+        if (i >= 0) L.splice(i, 1);
+        L.push({ n: n, b: bytes, t: Date.now() });
+        this._ownDirty = true;
+    }
     _trim() {
-        // at most once a minute (Dec 9: each song's save listed and statted the whole folder)
+        // at most once a minute, and never the folder: only our own list, the deletes and the list's write in the background
         if (!this.opts.dir || this._trimming || Date.now() - (this._trimAt || 0) < 60000) return;
         this._trimAt = Date.now();
-        this._trimming = true;
-        const fs = require('fs'), path = require('path'), me = process.getuid ? process.getuid() : -1, max = this.opts.ownMax || OWN_MAX;
-        setImmediate(() => {
-            try {
-                const own = [];
-                fs.readdirSync(this.opts.dir).forEach((n) => {
-                    const p = path.join(this.opts.dir, n);
-                    try {
-                        const st = fs.statSync(p);
-                        if (st.uid !== me) return;
-                        if (/\.rgba$/.test(n)) { fs.unlinkSync(p); return; }
-                        own.push({ p: p, t: st.mtimeMs, b: st.size });
-                    } catch (e) { /* gone */ }
-                });
-                own.sort((a, b) => b.t - a.t);
-                let sum = 0, freed = 0;
-                own.forEach((x) => { sum += x.b; if (sum > max) { try { fs.unlinkSync(x.p); freed += x.b; } catch (e) { /* next time */ } } });
-                if (freed) this.log.info('artwork: let go of ' + Math.round(freed / 1024) + ' KB of old covers (own files kept under ' + Math.round(max / 1e6) + ' MB)');
-            } catch (e) { /* next time */ }
-            this._trimming = false;
-        });
+        const fs = require('fs'), path = require('path'), max = this.opts.ownMax || OWN_MAX, L = this._ownList();
+        let sum = 0, cut = -1;
+        for (let i = L.length - 1; i >= 0; i--) { sum += L[i].b || 0; if (sum > max) { cut = i; break; } }
+        const gone = cut >= 0 ? L.splice(0, cut + 1) : [];
+        if (!gone.length && !this._ownDirty) return;
+        this._trimming = true; this._ownDirty = false;
+        let freed = 0;
+        gone.forEach((x) => { freed += x.b || 0; fs.unlink(path.join(this.opts.dir, x.n), () => {}); });
+        fs.writeFile(path.join(this.opts.dir, '.own.json'), JSON.stringify(L), () => { this._trimming = false; });
+        if (freed) this.log.info('artwork: let go of ' + Math.round(freed / 1024) + ' KB of old covers (own files kept under ' + Math.round(max / 1e6) + ' MB)');
     }
 
     /** The entry made from JPEG bytes (also for tests); f: the song's cover file, to keep the decoded pixels beside. */
     /** The soft cover shown at once while the full decode runs (any source: the disk, the pack, iTunes; Dec 6). */
+    /**
+     * With the decoder process: the soft and the sharp picture asked for at once, and the soft one shown only when the
+     * sharp one is still over 250 ms behind it (Dec 15, Aref: on a skip the cover was blurry "for a good second or two",
+     * then the page loaded in again: most skips now go straight to sharp, and when the soft one did show, the sharp one
+     * keeps its page). null without the process (the caller does it the old way).
+     */
+    async _both(track, buf, f, src, canQuick, extra) {
+        if (!this.opts.offload || this._off === false || this._quickOnly() || !this._child()) return null;
+        const k = Artwork.key(track);
+        const qP = canQuick && this.opts.quick !== false ? this._decode(buf, { dcOnly: true }).catch(() => null) : Promise.resolve(null);
+        let v = null;
+        const vP = this._decode(buf, { f: f }).then((x) => (v = x));
+        vP.catch(() => {});
+        const q = await qP;
+        if (q && !v) {
+            await Promise.race([vP.catch(() => {}), new Promise((ok) => setTimeout(ok, 250))]);
+            const cur = this.cache.get(k);
+            if (!v && (!this.want || this.want.k === k) && !(cur && cur.state === 'ready')) {
+                Object.assign(q, extra || {}); q.src = src; q.soft = true;
+                this._put(k, q);
+                this.log.info('artwork: quick cover (' + src + ')');
+            }
+        }
+        await vP;
+        const soft = this._soft(track);
+        if (soft && soft.blur && v.blur) { v.blur = soft.blur; v.blur2 = soft.blur2; v.blobs = soft.blobs; }
+        return v;
+    }
+
+    /** The song's soft (quick) entry, if that's what it shows now. */
+    _soft(track) { const e = this.cache.get(Artwork.key(track)); return e && e.state === 'ready' && e.soft ? e : null; }
+
     async _quick(track, buf, src) {
-        if (this.opts.quick === false) return;
+        if (this.opts.quick === false || this._quickOnly()) return;
         const k = Artwork.key(track), cur = this.cache.get(k);
         if (cur && cur.state === 'ready') return;
         try {
-            const q = this.quickFromJpeg(buf);
+            const q = await this._decode(buf, { dcOnly: true });
             q.src = src; q.soft = true;
             this._put(k, q);
-            await new Promise((ok) => setTimeout(ok, 40));      // (the app draws it before the full decode)
+            await new Promise((ok) => setTimeout(ok, this._wait(40)));      // (the app draws it before the full decode; Car Lyrics: after a flip)
         } catch (e) { /* the full decode */ }
     }
 
     /** A soft cover from the JPEG's block averages (1/8 of its size), scaled up smoothly: shown while the full decode runs. */
     quickFromJpeg(buf) {
+        const t0 = Date.now();
         const im = this.decode(buf, { useTArray: true, formatAsRGBA: true, dcOnly: true, maxResolutionInMP: 4, maxMemoryUsageInMB: 48 });
-        const n = this.opts.px, sq = squareResample(im.data, im.width, im.height, n, Math.round(n * ART_R));
-        return this.fromPixels(sq.px, sq.avg);
+        const t1 = Date.now(), n = this.opts.px, sq = squareResample(im.data, im.width, im.height, n, Math.round(n * ART_R));
+        const t2 = Date.now(), e = this.fromPixels(sq.px, sq.avg);
+        this._timing('soft', buf.length, im, t1 - t0, t2 - t1, Date.now() - t2);
+        return e;
+    }
+    /**
+     * One line per cover made (Dec 15, Aref: what in a cover costs the car its time): the JPEG's size and pixels, and
+     * the ms of each step on the app's thread: decode, the square (resize and corners), the page backdrops.
+     * The colour blobs come later: their own line.
+     */
+    _timing(kind, bytes, im, dec, sq, bg) {
+        this.log.info('artwork timing: ' + kind + ', jpeg ' + Math.round(bytes / 1024) + ' KB ' + (im ? im.width + 'x' + im.height : '') +
+            ', decode ' + dec + ' ms, square ' + sq + ' ms' + (this.opts.blur ? ', backdrops ' + bg + ' ms' : ''));
     }
 
-    fromJpeg(buf, f) {
+    /**
+     * opts.offload (Car Lyrics, Dec 15): the decode, the page backdrops and the colour blobs in decode_child.js, a process
+     * of its own, so the screen never stops for them (a full decode was 0.4-0.9 s of the app's one thread on the car:
+     * the lyrics and the flip froze while a cover loaded). Started at its first job; 3 stops: done here from then on.
+     */
+    _child() {
+        if (!this.opts.offload || this._off === false) return null;
+        if (this._off) return this._off;
+        try {
+            const ch = require('child_process').fork(require('path').join(__dirname, 'decode_child.js'), [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], execArgv: ['--max_old_space_size=64'] });
+            const off = { ch: ch, jobs: new Map(), buf: Buffer.alloc(0), seq: 0 };
+            ch.stdout.on('data', (d) => {
+                off.buf = off.buf.length ? Buffer.concat([off.buf, d]) : d;
+                while (off.buf.length >= 4) {
+                    const total = off.buf.readUInt32LE(0);
+                    if (off.buf.length < 4 + total) break;
+                    const fr = off.buf.slice(4, 4 + total);
+                    off.buf = off.buf.slice(4 + total);
+                    const hl = fr.readUInt32LE(0), head = JSON.parse(fr.slice(4, 4 + hl).toString('utf8'));
+                    let o = 4 + hl;
+                    const parts = (head.sizes || []).map((n) => { const v = new Uint8Array(fr.buffer, fr.byteOffset + o, n); o += n; return v; });
+                    const j = off.jobs.get(head.id);
+                    if (!j) continue;
+                    off.jobs.delete(head.id); clearTimeout(j.t);
+                    if (head.ok) j.ok({ head: head, parts: parts }); else j.no(new Error(head.error || 'decode failed'));
+                }
+            });
+            ch.stderr.on('data', () => {});
+            const gone = () => {
+                if (this._off !== off) return;
+                this._off = null;
+                off.jobs.forEach((j) => { clearTimeout(j.t); j.no(new Error('the decoder process stopped')); });
+                off.jobs.clear();
+                this._offFails = (this._offFails || 0) + 1;
+                if (this._offFails >= 3) { this._off = false; this.log.warn('artwork: the decoder process stopped 3 times: decoding here from now on'); }
+            };
+            ch.on('exit', gone); ch.on('error', gone);
+            this._off = off;
+            this.log.info('artwork: decoder process started');
+            return off;
+        } catch (e) { this._off = false; this.log.warn('artwork: no decoder process (' + e.message + '): decoding here'); return null; }
+    }
+    _job(msg) {
+        const off = this._child();
+        if (!off) return Promise.reject(new Error('no decoder process'));
+        const id = ++off.seq;
+        msg.id = id;
+        return new Promise((ok, no) => {
+            const t = setTimeout(() => { off.jobs.delete(id); no(new Error('the decoder process took over 6 s')); }, 6000);
+            off.jobs.set(id, { ok: ok, no: no, t: t });
+            try { off.ch.send(msg); } catch (e) { clearTimeout(t); off.jobs.delete(id); no(e); }
+        });
+    }
+    /** An entry from the process's answer; backdrops and blobs from reuse (the same song's soft picture) when it sent none. */
+    _entryOf(r, reuse) {
+        const px = r.parts[0], n = r.head.n;
+        let avg = r.head.avg;
+        if (!avg) { let a = 0, g = 0, b = 0, k = 0; for (let i = 0; i < px.length; i += 64) { a += px[i]; g += px[i + 1]; b += px[i + 2]; k++; } avg = [a / k, g / k, b / k].map(Math.round); }
+        const e = { state: 'ready', at: Date.now(), cover: px, n: n, tint: avg };
+        if (this.opts.blur) {
+            if (r.parts.length > 1) { e.blur = r.parts[1]; e.blur2 = r.parts[2]; e.blobs = r.parts.slice(3); }
+            else if (reuse && reuse.blur) { e.blur = reuse.blur; e.blur2 = reuse.blur2; e.blobs = reuse.blobs; }
+            else return this.fromPixels(px, avg);
+        }
+        return e;
+    }
+    /**
+     * A JPEG's entry (o.dcOnly: the quick soft one; o.f: keep its decoded pixels; o.reuse: the same song's soft entry,
+     * whose backdrops and blobs the sharp one keeps: the page doesn't change under it, only the cover sharpens), in the
+     * decoder process when there is one, else here as before.
+     */
+    async _decode(buf, o) {
+        o = o || {};
+        const reuse = o.reuse && o.reuse.blur ? o.reuse : null;
+        if (this.opts.offload && this._off !== false && !this._quickOnly()) {
+            try {
+                const r = await this._job({ b64: buf.toString('base64'), n: this.opts.px, r: ART_R, dcOnly: !!o.dcOnly, blur: !!this.opts.blur && !reuse });
+                const e = this._entryOf(r, reuse);
+                if (o.f && !o.dcOnly && this.opts.keepRaw !== false) this._saveRaw(o.f, e.cover);
+                return e;
+            } catch (err) { this.log.warn('artwork: ' + err.message + ': decoding here'); }
+        }
+        if (o.dcOnly) return this.quickFromJpeg(buf);
+        return this.fromJpeg(buf, o.f, reuse);
+    }
+    /** Kept decoded pixels (.rgba.z) for f, in the decoder process when there is one; null when none are kept. */
+    async _rawAsync(f) {
+        const raw = f.replace(/\.jpg$/, '.' + this.opts.px + '.rgba.z');
+        if (this.opts.offload && this._off !== false) {
+            if (!require('fs').existsSync(raw)) return null;
+            try { return this._entryOf(await this._job({ raw: raw, n: this.opts.px, blur: !!this.opts.blur })); } catch (e) { /* here, below */ }
+        }
+        return this._raw(f);
+    }
+
+    /** opts.quickOnly: true, or a function (ETA Bar: while the cluster draws its covers itself, Dec 15). */
+    _quickOnly() { const q = this.opts.quickOnly; return typeof q === 'function' ? !!q() : !!q; }
+    /** ms to wait before slow work: until opts.waitUntil() (Car Lyrics: a flip's end, Dec 15), at least min. */
+    _wait(min) { const u = this.opts.waitUntil ? Number(this.opts.waitUntil()) || 0 : 0; return Math.max(min, u - Date.now()); }
+
+    fromJpeg(buf, f, reuse) {
         // opts.quickOnly (Cabin Light's album colours): the block averages are plenty, ~2.3x less work than a full decode
-        const im = this.decode(buf, { useTArray: true, formatAsRGBA: true, dcOnly: !!this.opts.quickOnly, maxResolutionInMP: 4, maxMemoryUsageInMB: 48 });
-        const n = this.opts.px, sq = squareResample(im.data, im.width, im.height, n, Math.round(n * ART_R));
-        if (f && this.opts.keepRaw !== false) this._saveRaw(f, sq.px);
-        return this.fromPixels(sq.px, sq.avg);
+        const dc = this._quickOnly(), t0 = Date.now();
+        const im = this.decode(buf, { useTArray: true, formatAsRGBA: true, dcOnly: dc, maxResolutionInMP: 4, maxMemoryUsageInMB: 48 });
+        const t1 = Date.now(), n = this.opts.px, sq = squareResample(im.data, im.width, im.height, n, Math.round(n * ART_R));
+        // (never the block averages as the song's kept pixels: Dec 15, Aref: ETA Bar's backdrop "way too blurry". A
+        // quickOnly decode was kept as the cover, and every later draw of that song read the 1/8-size picture back)
+        if (f && this.opts.keepRaw !== false && !dc) this._saveRaw(f, sq.px);
+        const t2 = Date.now(), e = this.fromPixels(sq.px, sq.avg, reuse);
+        if (dc) e.lowRes = true;
+        this._timing(dc ? 'block averages only' : reuse && reuse.blur ? 'sharp (page kept)' : 'full', buf.length, im, t1 - t0, t2 - t1, Date.now() - t2);
+        return e;
     }
 
     /** The decoded pixels kept beside the song's .jpg (compressed in the background), within the own-files budget. */
@@ -516,25 +772,30 @@ class Artwork {
         const fs = require('fs'), out = f.replace(/\.jpg$/, '.' + this.opts.px + '.rgba.z');
         require('zlib').deflate(Buffer.from(px.buffer, px.byteOffset, px.length), { level: 1 }, (e, z) => {
             if (e) return;
-            fs.writeFile(out, z, () => this._trim());
+            fs.writeFile(out, z, () => { this._noteOwn(out, z.length); this._trim(); });
         });
     }
 
     /** The entry made from the cover's pixels (opts.px square, RGBA). */
-    fromPixels(px, avg) {
+    /** reuse: the same song's soft entry: its backdrops and blobs kept (the page stays, only the cover sharpens, and
+     *  the two backdrops and the blobs aren't made again on the app's one thread, Dec 15). */
+    fromPixels(px, avg, reuse) {
         const n = this.opts.px;
         if (!avg) { let r = 0, g = 0, b = 0, k = 0; for (let i = 0; i < px.length; i += 64) { r += px[i]; g += px[i + 1]; b += px[i + 2]; k++; } avg = [r / k, g / k, b / k].map(Math.round); }
         const sq = { px: px, avg: avg };
         const e = { state: 'ready', at: Date.now(), cover: sq.px, n: n, tint: sq.avg };
-        if (this.opts.blur) {
-            e.blur = backdrop(sq.px, n, BG_W, BG_H); e.blur2 = backdrop(sq.px, n, BG_W, BG_H, true);
+        if (this.opts.blur && reuse && reuse.blur) {
+            e.blur = reuse.blur; e.blur2 = reuse.blur2; e.blobs = reuse.blobs;
+            if (!e.blobs) setTimeout(() => { e.blobs = reuse.blobs || blobs(sq.px, n); }, this._wait(0));
+        } else if (this.opts.blur) {
+            const bd = backdrops(sq.px, n, BG_W, BG_H); e.blur = bd[0]; e.blur2 = bd[1];
             // the colour blobs (Flow) a moment later: the cover and its background show first (Dec 7: they cost about as
             // much as the two backdrops together, before anything showed)
             e.blobs = null;
-            setImmediate(() => { e.blobs = blobs(sq.px, n); });
+            setTimeout(() => { const t = Date.now(); e.blobs = blobs(sq.px, n); this.log.info('artwork timing: colour blobs ' + (Date.now() - t) + ' ms'); }, this._wait(0));   // (Car Lyrics: after a running flip)
         }
         return e;
     }
 }
 
-module.exports = { Artwork, pick, sized, squareResample, backdrop, blobs, ART_PX, BG_W, BG_H, BLOB_PX, BLOB_N };
+module.exports = { Artwork, pick, sized, squareResample, backdrop, backdrops, blobs, ART_PX, BG_W, BG_H, BLOB_PX, BLOB_N };

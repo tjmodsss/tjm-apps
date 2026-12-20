@@ -644,7 +644,9 @@ def build(app_id, language='en', preview_only=False):
     adir = os.path.join(APPS, app_id)
     spec = json.load(open(os.path.join(adir, 'app.json'), encoding='utf-8'))
     spec = localize_spec(spec, language)
-    hmi_locales = discover_hmi_locales() if language == 'en' else {}
+    # TJM: an app with its own kit/ keeps the kit (and font atlases) it was written for, which has no
+    # glyphs for the HMI language catalogs, so it stays in its own language as before.
+    hmi_locales = discover_hmi_locales() if language == 'en' and not os.path.isdir(os.path.join(adir, 'kit')) else {}
     spec.setdefault('id', app_id)
     ver = spec['version']
     stage = os.path.join(DIST, app_id)

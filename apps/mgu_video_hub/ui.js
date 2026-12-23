@@ -125,6 +125,14 @@ function makeUi(G, colors) {
         cv.roundRect(cx - gap / 2 - bw, cy - r, bw, 2 * r, 2, c);
         cv.roundRect(cx + gap / 2, cy - r, bw, 2 * r, 2, c);
     }
+    /** Previous (dir -1: bar, then a triangle pointing left) / next (+1: triangle pointing right, then a bar). */
+    function skipGlyph(dir) {
+        return (cv, cx, cy, c) => {
+            const r = 10, tip = cx + dir * 5, back = cx - dir * 9;
+            cv.quad([[back, cy - r], [tip, cy], [tip, cy], [back, cy + r]], c);
+            cv.roundRect(dir > 0 ? cx + 6 : cx - 10, cy - r, 4, 2 * r, 1.5, c);
+        };
+    }
     /** A round control: icon(cv, cx, cy, colour) draws its glyph. */
     function roundButton(cv, t, cx, cy, r, icon, run, key, opts) {
         const o = opts || {}, S = t.sel || t.accent;
@@ -239,6 +247,16 @@ function makeUi(G, colors) {
         cv.card(v.x, v.y, v.w, v.h, 14, [[0, withAlpha(t.panelTop || '#16181c', 0.7)], [1, '#000000']]);
         cv.strokeRoundRect(v.x, v.y, v.w, v.h, 14, 1, withAlpha('#ffffff', 0.08));
         const cx = v.x + v.w / 2, cy = v.y + v.h / 2 - 30, c = p.error ? t.warn : t.dim;
+        if (p.soundOnly) {
+            // driving: no picture, the sound goes on (three bars, as a speaker's level)
+            const S = t.sel || t.accent;
+            cv.circle(cx, cy, 52, withAlpha(S, 0.12));
+            [-18, 0, 18].forEach((dx, i) => { const h = [22, 40, 28][i]; cv.roundRect(cx + dx - 5, cy - h / 2, 10, h, 5, p.paused ? t.dim : S); });
+            cv.text(p.paused ? 'SOUND PAUSED' : 'SOUND ONLY', cx, cy + 92, 24, t.text, {align:'center', font:'bold', spacing:1.5});
+            cv.text(p.showPicture ? 'Parked: press Play to show the picture again.' : 'The picture is off while driving.',
+                cx, cy + 126, 19, t.dim, {align:'center'});
+            return;
+        }
         cv.circle(cx, cy, 44, withAlpha(c, 0.1));
         if (p.busy) {
             cv.arc(cx, cy, 36, 42, 0, 360, withAlpha(t.text, 0.1));
@@ -278,15 +296,96 @@ function makeUi(G, colors) {
         // transport: -15 s, play / pause, +15 s
         const cy = TOP + 322, mid = ix + iw / 2, idle = !p.playing;
         const seekText = s => (cv2, cx, cy2, c) => cv2.text(s, cx, cy2 + 8, 22, c, {align:'center', font:'bold'});
+        const single = !(p.list > 1);         // previous / next need a second video in the list
+        roundButton(cv, t, mid - 250, cy, 30, skipGlyph(-1), a.previous, 'PREV_VIDEO', {off:single});
         roundButton(cv, t, mid - 132, cy, 38, seekText('-15'), () => a.seek(-15), 'SEEK_BACK', {off:idle || p.busy});
         roundButton(cv, t, mid, cy, 48, (cv2, cx, cy2, c) => {
-            if (p.playing && !p.paused) pauseGlyph(cv2, cx, cy2, 16, c); else playGlyph(cv2, cx + 4, cy2, 17, c);
-        }, a.toggle, 'PLAY_PAUSE', {primary:true, off:p.busy || !m.allowed});
+            if (p.playing && !p.paused && !p.showPicture) pauseGlyph(cv2, cx, cy2, 16, c); else playGlyph(cv2, cx + 4, cy2, 17, c);
+        }, a.toggle, 'PLAY_PAUSE', {primary:true, off:p.busy || !m.allowed && !p.soundOnly});
         roundButton(cv, t, mid + 132, cy, 38, seekText('+15'), () => a.seek(15), 'SEEK_FORWARD', {off:idle || p.busy || p.nearEnd});
+        roundButton(cv, t, mid + 250, cy, 30, skipGlyph(1), a.next, 'NEXT_VIDEO', {off:single});
         if (p.ended && !p.playing) cv.text('PLAY AGAIN', mid, cy + 72, 14, t.dim, {align:'center', font:'bold', spacing:2});
+        // brightness: - / + (manual level), the value in between switches Original / Auto / Manual
+        brightnessControl(cv, t, p, a, ix + iw, TOP + 137, 36, null);
         cv.fillRect(ix, TOP + v.h - 72, iw, 1, withAlpha('#ffffff', 0.07));
-        button(cv, t, ix, TOP + v.h - 58, 150, 42, 'Stop', a.stop, 'STOP', {color:t.crit});
-        button(cv, t, ix + iw - 220, TOP + v.h - 58, 220, 42, 'Back to list', a.back, 'TO_LIST');
+        button(cv, t, ix, TOP + v.h - 58, 120, 42, 'Stop', a.stop, 'STOP', {color:t.crit});
+        button(cv, t, ix + 144, TOP + v.h - 58, 160, 42, 'Full screen', a.full, 'FULL_SCREEN');
+        // when the video ends: Repeat off / Repeat video / Autoplay next (Settings > When a video ends)
+        button(cv, t, ix + 328, TOP + v.h - 58, 180, 42, p.afterEnd || 'Repeat off', a.endMode, 'END_MODE', p.repeat ? {color:S} : {});
+        button(cv, t, ix + iw - 160, TOP + v.h - 58, 160, 42, 'Back to list', a.back, 'TO_LIST');
+    }
+    /**
+     * [-] VALUE [+], right-aligned at x (its right edge), top y, h high. after: runs after each press (full
+     * screen: keeps the controls up).
+     */
+    function brightnessControl(cv, t, p, a, x, y, h, after) {
+        const then = fn => () => { if (after) after(); fn(); };
+        const bw = h + 10, vw = 128, gap = 8;
+        const plusX = x - bw, valueX = plusX - gap - vw, minusX = valueX - gap - bw;
+        const manual = p.brightnessMode === 'manual', S = t.sel || t.accent;
+        cv.text('BRIGHTNESS', minusX - 12, y + h / 2 + 5, 13, t.dim, {align:'right', font:'bold', spacing:1.5});
+        button(cv, t, minusX, y, bw, h, '-', then(a.darker), 'BRIGHT_DOWN');
+        button(cv, t, valueX, y, vw, h, p.brightness || 'Original', then(a.brightnessMode), 'BRIGHT_MODE',
+            manual || p.brightnessMode === 'auto' ? {color:S} : {});
+        button(cv, t, plusX, y, bw, h, '+', then(a.brighter), 'BRIGHT_UP');
+    }
+
+    /* ---------------- Full screen: the video alone ---------------- */
+    /**
+     * The picture on the whole screen (ctx.bare where the kit runs the screen: no header, bar or HMI column;
+     * the page then reaches cv.extra px further down). A tap or a press brings the controls for a few seconds.
+     */
+    function drawFull(cv, t, m, a) {
+        const p = m.player, S = t.sel || t.accent;
+        const AW = W, AH = H + (cv.own ? cv.extra || 0 : 0);
+        cv.clear('#000000');
+        let vw = AW, vh = Math.round(AW * 9 / 16);
+        if (vh > AH) { vh = AH; vw = Math.round(AH * 16 / 9); }
+        const vx = Math.round((AW - vw) / 2), vy = Math.round((AH - vh) / 2);
+        if (p.picture) a.video(cv, vx, vy, vw, vh, 0);
+        else {
+            const cx = AW / 2, cy = AH / 2 - 20;
+            if (p.busy) { cv.arc(cx, cy, 36, 42, 0, 360, withAlpha('#ffffff', 0.1)); cv.arc(cx, cy, 36, 42, 0, 100, S); }
+            cv.text(ascii(p.soundOnly ? (p.paused ? 'Sound paused' : 'Sound only') : p.status || 'Idle').toUpperCase(), cx, cy + 86, 24,
+                p.error ? t.warn : t.dim, {align:'center', font:'bold', spacing:1.5});
+            const msg = m.notice ? m.notice.text : p.error || p.warning;
+            if (msg) label(cv, msg, cx, cy + 122, 19, t.dim, AW - 200, {align:'center'});
+        }
+        if (!p.controls) {
+            cv.target(0, 0, AW, AH, a.controls, 'SHOW_CONTROLS', 0);
+            return;
+        }
+        const keep = fn => () => { a.controls(); fn(); };
+        // top: title and frame rate
+        cv.gradientRect(0, 0, AW, 120, [[0, withAlpha('#000000', 0.8)], [1, withAlpha('#000000', 0)]]);
+        label(cv, p.title || '', 40, 52, 28, '#ffffff', AW - 300, {font:'bold'});
+        if (p.fps) cv.text(p.fps + ' FPS', AW - 40, 50, 16, withAlpha('#ffffff', 0.6), {align:'right', font:'bold', spacing:1.5});
+        // bottom: progress, transport, brightness, back to the window
+        const by = AH - 190;
+        cv.gradientRect(0, by - 30, AW, AH - by + 30, [[0, withAlpha('#000000', 0)], [0.35, withAlpha('#000000', 0.7)], [1, withAlpha('#000000', 0.9)]]);
+        const px = 40, pw = AW - 80, py = by + 30;
+        cv.text(clock(p.position), px, py - 12, 24, '#ffffff', {font:'num'});
+        if (p.duration) cv.text(clock(p.duration), px + pw, py - 12, 24, withAlpha('#ffffff', 0.7), {align:'right', font:'num'});
+        const frac = p.duration ? Math.max(0, Math.min(1, p.position / p.duration)) : 0;
+        cv.roundRect(px, py, pw, 8, 4, withAlpha('#ffffff', 0.2));
+        if (frac > 0) cv.roundRect(px, py, Math.max(8, pw * frac), 8, 4, S);
+        const msg = m.notice ? m.notice.text : p.picture ? p.error || p.warning : '';
+        if (msg) label(cv, msg, AW / 2, py + 34, 17, m.notice && m.notice.level === 'info' ? withAlpha('#ffffff', 0.7) : t.warn, AW - 200, {align:'center'});
+        const cy = AH - 62, mid = AW / 2, idle = !p.playing;
+        const seekText = s2 => (cv2, cx, cy2, c) => cv2.text(s2, cx, cy2 + 8, 22, c, {align:'center', font:'bold'});
+        const single = !(p.list > 1);
+        roundButton(cv, t, mid - 215, cy, 30, skipGlyph(-1), keep(a.previous), 'PREV_VIDEO', {off:single});
+        roundButton(cv, t, mid - 120, cy, 36, seekText('-15'), keep(() => a.seek(-15)), 'SEEK_BACK', {off:idle || p.busy});
+        roundButton(cv, t, mid, cy, 44, (cv2, cx, cy2, c) => {
+            if (p.playing && !p.paused) pauseGlyph(cv2, cx, cy2, 15, c); else playGlyph(cv2, cx + 4, cy2, 16, c);
+        }, keep(a.toggle), 'PLAY_PAUSE', {primary:true, off:p.busy || !m.allowed && !p.soundOnly});
+        roundButton(cv, t, mid + 120, cy, 36, seekText('+15'), keep(() => a.seek(15)), 'SEEK_FORWARD', {off:idle || p.busy || p.nearEnd});
+        roundButton(cv, t, mid + 215, cy, 30, skipGlyph(1), keep(a.next), 'NEXT_VIDEO', {off:single});
+        brightnessControl(cv, t, p, a, mid - 265, cy - 21, 42, a.controls);
+        button(cv, t, AW - 40 - 240 - 16 - 190, cy - 21, 190, 42, p.afterEnd || 'Repeat off', keep(a.endMode), 'END_MODE', p.repeat ? {color:S} : {});
+        button(cv, t, AW - 40 - 240, cy - 21, 240, 42, 'Exit full screen', a.full, 'EXIT_FULL');
+        // anywhere above the controls: keeps them up
+        cv.target(0, 0, AW, by - 30, a.controls, 'SHOW_CONTROLS', 0);
     }
 
     /* ---------------- Connection / Logs ---------------- */
@@ -299,8 +398,11 @@ function makeUi(G, colors) {
             cv.roundRect(x, ry + 8, 4, ch - 16, 2, c);
             const base = ry + ch / 2 + size * 0.36;
             label(cv, r.name, x + 20, base, size - 1, t.dim, 200);
-            const cw = chip(cv, STATE_WORD[r.state] || r.state, x + w - 10, ry + (ch - 24) / 2, c, {right:true, size:13, h:24});
+            // a row with something to do: a solid chip (with an arrow), and the whole row answers a tap
+            const word = (r.run && r.state === 'off' ? 'Turn on' : STATE_WORD[r.state] || r.state) + (r.run ? '  >' : '');
+            const cw = chip(cv, word, x + w - 10, ry + (ch - 24) / 2, c, {right:true, size:13, h:24, solid:!!r.run});
             label(cv, r.value, x + 230, base, size, r.state === 'off' ? t.dim : t.text, w - 230 - cw - 24);
+            if (r.run) cv.target(x, ry, w, ch, r.run, 'ROW_' + String(r.name).toUpperCase().replace(/[^A-Z0-9]+/g, '_'), 10);
         });
     }
     function qrPanel(cv, t, link, blocked, ready, caption, sub) {
@@ -342,10 +444,12 @@ function makeUi(G, colors) {
 
     /** Draw the page m.page. m: the view model (main.js viewModel), a: the actions. */
     function draw(cv, t, m, a) {
+        if (m.page === PAGE.PLAYER && m.player && m.player.full) { drawFull(cv, t, m, a); return cv; }
         cv.clear(t.bg);
         // a faint light from the top, so the page is not one flat black
         cv.gradientRect(0, 0, W, 200, [[0, withAlpha(t.sel || t.accent, 0.06)], [1, withAlpha(t.sel || t.accent, 0)]]);
-        const badge = m.allowed ? {text:'PARKED', color:t.ok || t.accent} : {text:m.lock === 'moving' ? 'MOVING' : 'NO SPEED SIGNAL', color:t.crit};
+        const badge = m.lock === 'parked' ? {text:'PARKED', color:t.ok || t.accent} :
+            {text:m.lock === 'moving' ? 'MOVING' : 'NO SPEED SIGNAL', color:m.allowed ? t.accent : t.crit};
         G.frame(cv, t, TABS, Math.min(m.page, PAGE.CONNECTION), [badge]);
         if (m.page === PAGE.PLAYER) drawPlayer(cv, t, m, a);
         else if (m.page === PAGE.CONNECTION) drawConnection(cv, t, m, a);

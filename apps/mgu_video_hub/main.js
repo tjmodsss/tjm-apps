@@ -1,7 +1,7 @@
 'use strict';
 
 // Video Hub: wiring. What is drawn lives in ui.js, the decoder in video_bridge.js,
-// the phone page's server in companion.js, the parked-only gate in safety.js.
+// the phone page's server in companion.js, the vehicle speed check in safety.js.
 const path = require('path');
 const mgu = require('./kit/mgu');
 const G = require('./kit/gauges');
@@ -16,29 +16,68 @@ const { ParkedGuard } = require('./safety');
 const { LinkStore } = require('./links');
 const { openEq } = require('./audio_eq');
 const { ScreenMirror } = require('./screen_mirror');
+const { AudioRoute } = require('./car_route');
+const carSocket = require('./car_socket');
+const { Picture, LEVEL_MIN, LEVEL_MAX } = require('./picture');
 const { makeUi, clock, megabytes, PAGE, PAGE_SIZE, W, H } = require('./ui');
 
 const NOTICE_MS = {info:6000, warn:8000, error:10000};
+const CONTROLS_MS = 5000;             // full screen: the controls go this long after the last touch or press
+const HOUSEKEEPING_MS = 500;          // safety, mirror and background checks also while the screen is hidden
+const RESTART_S = 3;                  // Previous after this far into a video starts it again (as a car's media player)
+const KEY_GAP_MS = 350;               // a track button's press counts once (the car repeats the value)
+const END_MODES = ['stop', 'repeat', 'next'];
+const END_LABEL = {stop:'Repeat off', repeat:'Repeat video', next:'Autoplay next'};
 
 mgu.run({
     async start(ctx) {
         const log = ctx.log;
         const ui = makeUi(G, kitCanvas);
-        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.3.3');
+        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.6.0');
         const record = (level, event, detail) => diagnostics.add(level, event, detail);
         const guard = new ParkedGuard();
         const links = new LinkStore(ctx.dataDir);
         const uplink = new StoreUplink(ctx.dataDir, log);
         uplink.start();
         const mirror = new ScreenMirror({log, onEvent:record});
+        const picture = new Picture();
+        const syncPicture = () => picture.set(ctx.settings.get('brightness'), ctx.settings.get('brightnessLevel'));
+        syncPicture();
+        /* ---------------- car speakers: the BMW route, one job at a time ---------------- */
+        const route = new AudioRoute(ctx.signals);
+        let routeJob = Promise.resolve(), routeError = '';
+        function routeTask(work) {
+            const job = routeJob.then(work);
+            routeJob = job.catch(() => {});
+            return job;
+        }
+        function carSink() {
+            return routeTask(async () => {
+                if (!carSocket.serviceUp()) throw new Error('the audio service mgu-gamestation-audio is not running (update Video Hub in the MGU Store)');
+                if (route.owner) {
+                    try { if (await route.check(true)) return route.info.device; } catch (_) { /* reconnect below */ }
+                    await route.release();
+                }
+                const device = await route.acquire(() => video.playing || !!video.resolving,
+                    device => carSocket.probeService(device, undefined, 5000))   // SmartX may take seconds to open;
+                routeError = '';
+                return device;
+            }).catch(e => { routeError = e.message; throw e; });
+        }
+        function releaseCar() {
+            if (!route.owner && route.advertised === null) return;
+            routeTask(() => route.release()).catch(e => { routeError = e.message; record('WARN', 'audio.car_release_failed', e.message); });
+        }
         const video = new VideoBridge(log, {
-            onFrame: (frame, w, h) => mirror.frame(frame, w, h),
+            onFrame: (frame, w, h, fps) => mirror.frame(frame, w, h, fps),
+            picture,
             // The Store tools mgu-video-ffmpeg and mgu-video-ytdlp (both installed with Video Hub)
             // after PATH and the app's own data/bin.
             toolDirs: [path.join(ctx.dataDir, 'bin'), '/var/opt/mgu-video-ffmpeg/current', '/var/opt/mgu-video-ytdlp/current'],
             proxyProvider: () => uplink.ownLease() ? uplink.proxyUrl : null,
             mediaProxyProvider: () => uplink.ownLease() ? uplink.mediaProxyUrl : null,
             onEvent: record,
+            carSink,
             onMeta: meta => { try { links.describe(meta.id, meta); } catch (e) { record('WARN', 'youtube.meta_failed', e.message); }
                 if (current && current.id === meta.id && meta.title) current.name = meta.title; },
         });
@@ -69,17 +108,48 @@ mgu.run({
             return true;
         }
 
-        /* ---------------- safety: parked only, screen visible and in front ---------------- */
+        /* ---------------- playback: vehicle speed, screen visibility and focus ---------------- */
+        const playbackAllowed = () => guard.allowed() ||
+            (guard.fresh() && ctx.settings.get('drivingPlayback') === 'on');
+        const speedStatus = () => guard.allowed() ? 'Parked  ·  playback allowed' :
+            playbackAllowed() ? 'Moving  ·  central display only' : guard.hint();
         const busy = () => video.playing || !!video.resolving;
+        /**
+         * The picture must go (moving, no fresh speed, screen hidden, focus lost). With Settings > While driving:
+         * Keep the sound and an audio output on, a playing video goes on as sound only: the picture's decoder,
+         * the frame buffer and the cluster / HUD layers are gone, the sound goes on from where the picture was.
+         * Sound only is already what is allowed, so it is not stopped again.
+         */
         function halt(text, event) {
-            if (!busy()) return;
+            if (!busy() || video.audioOnly) return;
+            if (DRIVING.indexOf(event) >= 0) {
+                // a YouTube link still being looked up: let it finish, the next frame's check turns it into sound only
+                // (that check runs before anything is drawn, so no picture is shown while moving)
+                if (video.resolving && soundWanted()) return;
+                if (soundOnly(event)) return;
+            }
             stop(); say(text, 'warn');
             record('WARN', event, text);
         }
+        const DRIVING = ['safety.playback_stopped', 'safety.signal_stale'];   // the car moves, or no fresh speed
+        const soundWanted = () => ctx.settings.get('driveAudio') !== 'stop' && audioMode() !== 'off' && !!current;
+        /** The picture goes, the sound goes on from where it is. background: Settings > While driving does not apply. */
+        function soundOnly(event, text, background) {
+            const audio = audioMode();
+            if (!(background ? audio !== 'off' && !!current : soundWanted()) || !video.playing || video.resolving) return false;
+            lastVideoBind = 0; mirror.setActive(false, 'sound only');
+            const wasPaused = video.paused;
+            if (!video.startAudioOnly(video.position, audio)) return false;
+            if (wasPaused) video.pause();
+            say(text || 'Picture off while driving. The sound goes on.', 'info');
+            record('INFO', 'playback.sound_only', 'reason=' + event);
+            return true;
+        }
         ctx.signals.watch('de.bmw.infotainment.vehicle.Vehicle2', '1', {
             statusCarSpeed2: v => {
-                if (guard.update(v && v.speedVehicleCentreOfGravity) && !guard.allowed())
-                    halt('Playback stopped: the car is moving.', 'safety.playback_stopped');
+                if (!guard.update(v && v.speedVehicleCentreOfGravity) || guard.allowed()) return;
+                mirror.setActive(false, 'vehicle moving');
+                if (!playbackAllowed()) halt('Playback stopped: the car is moving.', 'safety.playback_stopped');
             },
         }, log, {pollMs:2000}).then(s => {
             if (s && s.error) { log.warn('[VideoHub] speed: ' + s.error); record('WARN', 'vehicle.signal_error', s.error); }
@@ -87,11 +157,47 @@ mgu.run({
             log.warn('[VideoHub] speed: ' + e.message);
             record('ERROR', 'vehicle.watch_failed', e.message);
         });
+        /*
+         * In the background (another app in front, the app's screen closed): Settings > In the background
+         * "Keep playing" goes on with the sound, and parked with the cluster / HUD mirror on with the picture
+         * there; back in front, the picture returns on the central display where the sound is. "Stop" stops
+         * as before 0.5.0.
+         */
+        let front = true, pictureBack = false;
+        const keepInBackground = () => ctx.settings.get('background') !== 'stop';
+        const foreground = () => ctx.ui.isVisible('MAIN') && (!ctx.ui.hasFocus || ctx.ui.hasFocus('MAIN'));
+        function toBackground(text, event) {
+            front = false;
+            if (!keepInBackground()) { halt(text, event); return; }
+            if (busy()) record('INFO', 'playback.background', 'reason=' + event);
+            background();
+        }
+        /** In the background: the picture goes on only for the cluster / HUD (parked), else sound only. */
+        function background() {
+            if (front || !keepInBackground() || !busy() || video.audioOnly || video.resolving || !video.playing) return;
+            const mirrored = ['cluster', 'hud', 'both'].indexOf(ctx.settings.get('mirror')) >= 0;
+            if (guard.allowed() && mirrored && current) return;                    // the picture goes on there
+            if (soundOnly('safety.background', 'In the background: the sound goes on.', true)) pictureBack = true;
+            else if (audioMode() === 'off') { stop(); record('INFO', 'playback.background_stopped', 'audio output off'); }
+        }
+        /** Back in front: the picture comes back where the sound is (parked, or allowed while driving). */
+        function backInFront() {
+            if (!pictureBack || !front) return;
+            if (!video.audioOnly || !video.playing) { pictureBack = false; return; }
+            if (video.paused || !playbackAllowed() || !gpuReady() || !current) return;
+            pictureBack = false;
+            route.taken = false;
+            record('INFO', 'playback.foreground', 'picture back at ' + Math.round(video.position) + 's');
+            begin(current, video.position);
+        }
         ctx.ui.onVisible((name, visible) => {
-            if (name === 'MAIN' && !visible) halt('Playback stopped when the app was closed.', 'safety.screen_hidden');
+            if (name !== 'MAIN') return;
+            if (!visible) toBackground('Playback stopped when the app was closed.', 'safety.screen_hidden');
+            else if (foreground()) front = true;
         });
         if (ctx.ui.onFocus) ctx.ui.onFocus(() => {
-            if (!ctx.ui.hasFocus('MAIN')) halt('Playback stopped: another screen has focus.', 'safety.focus_lost');
+            if (!ctx.ui.hasFocus('MAIN')) toBackground('Playback stopped: another screen has focus.', 'safety.focus_lost');
+            else if (foreground()) front = true;
         });
 
         /* ---------------- library ---------------- */
@@ -116,10 +222,16 @@ mgu.run({
             const gpu = ctx.display && ctx.display.gpu;
             return !!(gpu && ctx.display.active('MAIN') && gpu.ready && gpu.native && gpu.info && gpu.info.video);
         }
-        function stop() { video.stop(); lastVideoBind = 0; mirror.setActive(false, 'playback stopped'); }
+        function stop() { video.stop(); lastVideoBind = 0; mirror.setActive(false, 'playback stopped'); releaseCar(); }
+        /** The sound output to use: ALSA without aplay (stock MGU) plays on the car speakers instead. */
+        function audioMode() {
+            const want = ctx.settings.get('audio');
+            if (want === 'alsa' && !video.aplay && carSocket.serviceUp()) return 'car';
+            return want === 'car' || want === 'alsa' ? want : 'off';
+        }
         /** Why nothing can be played right now ('' when it can). */
         function blocked() {
-            if (!guard.allowed()) return {text:guard.hint(), event:'safety.playback_blocked', level:'WARN'};
+            if (!playbackAllowed()) return {text:guard.hint(), event:'safety.playback_blocked', level:'WARN'};
             if (!gpuReady()) return {text:'The video renderer is not available. See Connection.', event:'renderer.unavailable', level:'ERROR'};
             if (!video.ffmpeg) return {text:'ffmpeg is missing on the MGU. See Connection.', event:'decoder.missing', level:'ERROR'};
             return null;
@@ -129,32 +241,184 @@ mgu.run({
             if (why) { say(why.text, why.level === 'ERROR' ? 'error' : 'warn'); record(why.level, why.event, why.text); return false; }
             record('INFO', 'playback.request', 'source=' + source.type + (source.type === 'youtube' ? ' videoId=' + source.id : '') + ' seek=' + Math.round(seconds || 0));
             current = source;
-            video.start(source, seconds || 0, Number(ctx.settings.get('resolution')), ctx.settings.get('audio'));
+            video.frameRate = ctx.settings.get('frameRate') === '15' ? '15' : 'auto';
+            video.start(source, seconds || 0, decodeWidth(), audioMode());
             origin = source.type === 'youtube' ? PAGE.YOUTUBE : PAGE.LIBRARY;   // where Back leads
             page = PAGE.PLAYER; notice = null; lastVideoBind = 0;
             return true;
         }
+        /**
+         * Decode resolution: Automatic is 960 x 540 where the picture is shown large (full screen, the
+         * cluster's 852 x 480), else 640 x 360 (less work for the MGU).
+         */
+        function decodeWidth() {
+            const want = ctx.settings.get('resolution');
+            if (want === '640' || want === '960') return Number(want);
+            const cluster = ['cluster', 'both'].indexOf(ctx.settings.get('mirror')) >= 0;
+            return ctx.settings.get('view') === 'full' || cluster ? 960 : 640;
+        }
+        /* ---------------- full screen and brightness ---------------- */
+        let controlsUntil = 0;
+        const fullView = () => ctx.settings.get('view') === 'full';
+        function touched() { controlsUntil = Date.now() + CONTROLS_MS; }
+        function setView(full) {
+            if (full === fullView()) return;
+            ctx.settings.set('view', full ? 'full' : 'window');
+            touched();
+            record('INFO', 'player.view', full ? 'full screen' : 'window');
+        }
+        function brightness(delta) {
+            touched();
+            // from Original or Auto, - / + start at the unchanged picture (level 0)
+            const from = ctx.settings.get('brightness') === 'manual' ? Number(ctx.settings.get('brightnessLevel')) || 0 : 0;
+            const level = Math.max(LEVEL_MIN, Math.min(LEVEL_MAX, from + delta));
+            ctx.settings.setMany({brightness:'manual', brightnessLevel:level});
+            syncPicture();
+        }
+        function brightnessMode() {
+            touched();
+            const order = ['original', 'auto', 'manual'], now = ctx.settings.get('brightness');
+            ctx.settings.set('brightness', order[(order.indexOf(now) + 1) % order.length]);
+            syncPicture();
+            say('Brightness: ' + {original:'original picture', auto:'automatic (dark scenes lifted)', manual:'manual'}[ctx.settings.get('brightness')] + '.');
+        }
+        const sourceOf = item => item.type === 'youtube' ? {type:'youtube', id:item.id, name:item.title, kind:'youtube'} :
+            {type:'local', id:item.id, path:item.path, name:item.title, kind:item.source === 'USB' ? 'USB' : 'Library'};
         function play(item) {
             if (!item) { say('Choose a video in Library or YouTube.'); return; }
-            begin(item.type === 'youtube' ? {type:'youtube', id:item.id, name:item.title, kind:'youtube'} :
-                {type:'local', id:item.id, path:item.path, name:item.title, kind:item.source === 'USB' ? 'USB' : 'Library'}, 0);
+            route.taken = false;
+            begin(sourceOf(item), 0);
         }
+        /* ---------------- previous / next, repeat and autoplay (issue #29) ---------------- */
+        /** The list the current video belongs to: Library (uploads and USB) or YouTube. */
+        function playlist() {
+            if (!current) return [];
+            if (current.type === 'youtube') return entries(PAGE.YOUTUBE);
+            rescan();
+            return entries(PAGE.LIBRARY);
+        }
+        /** How many videos the current one's list has (no rescan: drawn every frame). */
+        const playlistSize = () => !current ? 0 : entries(current.type === 'youtube' ? PAGE.YOUTUBE : PAGE.LIBRARY).length;
+        /** The video step places away from the current one in its list; wrap: past the end comes the start. */
+        function neighbour(step, wrap) {
+            const list = playlist();
+            if (!list.length) return null;
+            const i = list.findIndex(e => e.id === current.id);
+            let j = i < 0 ? (step > 0 ? 0 : list.length - 1) : i + step;
+            if (j < 0 || j >= list.length) {
+                if (!wrap) return null;
+                j = (j % list.length + list.length) % list.length;
+            }
+            return list[j].id === current.id ? null : list[j];
+        }
+        /**
+         * Another video (or the same again) the way the current one plays: with the picture where it may be
+         * shown, else as sound only (driving, another app in front) where the sound may go on.
+         */
+        function switchTo(source, seconds) {
+            route.taken = false;
+            if (front && playbackAllowed() && gpuReady()) return begin(source, seconds);
+            const audio = audioMode();
+            const sound = audio !== 'off' && (front ? ctx.settings.get('driveAudio') !== 'stop' : keepInBackground());
+            if (!sound) { const why = blocked(); stop(); say(why ? why.text : guard.hint(), 'warn'); return false; }
+            current = source; lastVideoBind = 0;
+            const mirrored = ['cluster', 'hud', 'both'].indexOf(ctx.settings.get('mirror')) >= 0;
+            record('INFO', 'playback.request', 'source=' + source.type + ' sound only' + (source.type === 'youtube' ? ' videoId=' + source.id : ''));
+            if (source.type === 'local' && (front || !(guard.allowed() && mirrored))) {
+                if (video.playSoundOnly(source, seconds, audio)) { pictureBack = !front; return true; }
+                stop(); return false;
+            }
+            // a YouTube link is looked up first; the checks before every frame make it sound only (halt,
+            // background) before anything is shown, or keep its picture for the cluster / HUD (parked)
+            video.frameRate = ctx.settings.get('frameRate') === '15' ? '15' : 'auto';
+            video.start(source, seconds, decodeWidth(), audio);
+            return true;
+        }
+        /** Previous (-1) / next (+1). Previous a few seconds into a video starts it again. */
+        function skip(step) {
+            if (!current) { say('Choose a video in Library or YouTube.'); return; }
+            if (step < 0 && (video.playing || video.ended) && video.position > RESTART_S) {
+                record('INFO', 'playback.skip', 'restart');
+                switchTo(current, 0); return;
+            }
+            const item = neighbour(step, true);
+            if (!item) { say('There is no other video in this list.'); return; }
+            record('INFO', 'playback.skip', step > 0 ? 'next' : 'previous');
+            switchTo(sourceOf(item), 0);
+        }
+        function endMode() {
+            const mode = ctx.settings.get('afterEnd');
+            return END_MODES.indexOf(mode) >= 0 ? mode : 'stop';
+        }
+        function cycleEnd() {
+            touched();
+            const next = END_MODES[(END_MODES.indexOf(endMode()) + 1) % END_MODES.length];
+            ctx.settings.set('afterEnd', next);
+            say({stop:'When the video ends, playback stops.', repeat:'When the video ends, it starts again.',
+                next:'When the video ends, the next one in the list plays.'}[next]);
+            record('INFO', 'player.after_end', next);
+        }
+        /** A video played to its end: Settings > When a video ends (once per end). */
+        let endSeen = -1;
+        function atEnd() {
+            if (!video.ended || video.playing || !current) return;
+            if (endSeen === video.generation) return;
+            endSeen = video.generation;
+            const mode = endMode();
+            if (mode === 'repeat') { record('INFO', 'playback.repeat', ''); switchTo(current, 0); return; }
+            if (mode !== 'next') return;
+            const item = neighbour(1, false);
+            if (!item) { record('INFO', 'playback.autoplay_done', 'last video of the list'); return; }
+            record('INFO', 'playback.autoplay', 'next');
+            switchTo(sourceOf(item), 0);
+        }
+        /**
+         * The track buttons on the steering wheel (and on the centre console): previous / next while a video plays,
+         * or on the Player page. The car repeats the value while a button is held: a press counts once.
+         */
+        let lastKey = 0, keyHeld = false;
+        function trackButton(value) {
+            const dir = value === 1 ? -1 : value === 2 ? 1 : 0;
+            if (!dir) { keyHeld = false; return; }
+            if (keyHeld || Date.now() - lastKey < KEY_GAP_MS) return;
+            keyHeld = true; lastKey = Date.now();
+            if (!current || !(busy() || video.ended || (front && page === PAGE.PLAYER))) return;
+            record('INFO', 'player.track_button', dir > 0 ? 'next' : 'previous');
+            skip(dir);
+        }
+        const watchButton = (iface, field, member) => ctx.signals.watch(iface, '1', {
+            [field]: v => trackButton(v && typeof v === 'object' ? v[member] : v),
+        }, log).then(s => {
+            if (s && s.error) record('WARN', 'vehicle.track_buttons', iface.split('.').pop() + ': ' + s.error);
+        }).catch(e => record('WARN', 'vehicle.track_buttons', iface.split('.').pop() + ': ' + e.message));
+        watchButton('de.bmw.infotainment.controlelements.SteeringWheelPushButton', 'statusSearchSwitch1', 'operationPushButtonAudioAutomaticTuningSteeringWheel');
+        watchButton('de.bmw.infotainment.controlelements.CenterStack', 'statusPushButtonSkip', 'statusPushButtonSkip');
         function toggle() {
-            if (!guard.allowed()) { stop(); say(guard.hint(), 'warn'); return; }
+            // sound only: pause / resume while driving; parked, Play brings the picture back where the sound is
+            if (video.audioOnly && (!playbackAllowed() || !gpuReady())) { video.pause(); return; }
+            if (video.audioOnly) { route.taken = false; begin(current, video.position); return; }
+            if (!playbackAllowed()) {
+                if (current && !video.playing && audioMode() !== 'off' && ctx.settings.get('driveAudio') !== 'stop' && video.input && video.source === current) {
+                    // stopped or paused earlier: Play while driving starts the sound only
+                    if (video.startAudioOnly(video.position, audioMode())) { say('Sound only while driving.'); return; }
+                }
+                stop(); say(guard.hint(), 'warn'); return;
+            }
             if (video.resolving) return;
             if (video.playing) video.pause();
-            else if (current) begin(current, video.ended || video.error ? 0 : video.position);
+            else if (current) { route.taken = false; begin(current, video.ended || video.error ? 0 : video.position); }
             else say('Choose a video in Library or YouTube.');
         }
         function seek(delta) {
             if (!current || !video.playing) return;
             const target = Math.max(0, video.position + delta);
             if (video.duration && target >= video.duration - 1) { say('That is past the end of the video.'); return; }
+            if (video.audioOnly && !playbackAllowed()) { video.startAudioOnly(target, audioMode()); return; }
             begin(current, target);
         }
         function open(next) {
             if (next === PAGE.PLAYER && !current) { say('Choose a video in Library or YouTube.'); return; }
-            if (page === PAGE.PLAYER && next !== PAGE.PLAYER) stop();
+            if (page === PAGE.PLAYER && next !== PAGE.PLAYER && !video.audioOnly) stop();
             if (next !== page) notice = null;
             page = next;
             if (next === PAGE.LIBRARY) rescan();
@@ -172,6 +436,14 @@ mgu.run({
         }
         const actions = {
             play, toggle, seek, open, turn, recheck,
+            previous: () => { touched(); skip(-1); },
+            next: () => { touched(); skip(1); },
+            endMode: cycleEnd,
+            full: () => setView(!fullView()),
+            controls: touched,
+            brighter: () => brightness(1),
+            darker: () => brightness(-1),
+            brightnessMode,
             rescan: () => { rescan(); say(files.length + (files.length === 1 ? ' video found.' : ' videos found.')); },
             stop: () => { stop(); },
             back: () => open(origin),
@@ -248,40 +520,66 @@ mgu.run({
                 !link ? 'The MGU has no Wi-Fi address yet. Connect the phone to the car\'s Wi-Fi.' :
                 network.error ? 'The network helper (mgu-video-net) does not answer. Reinstall Video Hub from the Store.' :
                 network.listening ? 'Opening the Wi-Fi firewall for the phone...' : 'Waiting for the network helper.';
-            const audio = ctx.settings.get('audio') === 'alsa';
+            const audio = audioRow();
             const up = uplink.ownLease();
             const rows = [
                 {name:'Phone import', state:ready ? 'ok' : phone.error || network.error ? 'bad' : 'wait',
                     value:ready ? link.replace(/^http:\/\//, '').replace(/\/\?t=.*/, '') + '  ·  ready' : blocked},
-                {name:'Vehicle', state:guard.allowed() ? 'ok' : guard.state() === 'moving' ? 'bad' : 'wait',
-                    value:guard.allowed() ? 'Parked  ·  playback allowed' : guard.hint()},
+                {name:'Vehicle', state:playbackAllowed() ? 'ok' : guard.state() === 'moving' ? 'bad' : 'wait',
+                    value:speedStatus()},
                 {name:'Video renderer', state:gpuReady() ? 'ok' : 'bad',
                     value:gpuReady() ? 'Ready' : ctx.settings.get('renderer') === 'software' ? 'Off: Settings > Renderer is set to Software' : 'Not available (needs idrive7-renderd 2.1.6+)'},
                 {name:'ffmpeg', state:video.ffmpeg ? 'ok' : 'bad', value:video.ffmpeg || 'Missing: update Video Hub in the MGU Store (installs mgu-video-ffmpeg)'},
                 {name:'yt-dlp', state:video.resolver ? 'ok' : 'wait', value:video.resolver || 'Missing: update Video Hub in the MGU Store (installs mgu-video-ytdlp)'},
                 {name:'Internet', state:up && uplink.proxyUrl && uplink.mediaProxyUrl ? 'ok' : 'wait', value:uplink.status()},
-                {name:'Audio', state:!audio ? 'off' : video.aplay ? 'ok' : 'bad',
-                    value:!audio ? 'Off (Settings > Audio output)' : video.aplay ? 'ALSA  ·  ' + video.aplay : 'aplay is missing: playback stays silent'},
+                audio,
             ];
+            // Every row that is not ready gets something to do behind its chip ('Fix' / 'Wait'): its own
+            // remedy where there is one, else a fresh check.
+            rows.forEach(r => { if (!r.run && (r.state === 'bad' || r.state === 'wait')) r.run = recheck; });
             const outputs = mirror.rows();
             if (outputs.some(r => r.on)) outputs.filter(r => r.on).forEach(r => rows.push({name:r.name, state:r.state, value:r.value}));
             else rows.push({name:'Cluster / HUD', state:'off', value:'Off (Settings > Also show video on)'});
             return {ready, link, blocked, rows};
         }
+        function useCarSpeakers() {
+            ctx.settings.set('audio', 'car');
+            route.taken = false; routeError = '';
+            say(carSocket.serviceUp() ? 'Audio output: car speakers. Start a video to hear it.' :
+                'Audio output: car speakers. The audio service is missing: update Video Hub in the MGU Store.', carSocket.serviceUp() ? 'info' : 'warn');
+            record('INFO', 'audio.output_changed', 'car (from Connection)');
+        }
+        function audioRow() {
+            const want = ctx.settings.get('audio'), mode = audioMode(), service = carSocket.serviceUp();
+            const row = {name:'Audio'};
+            if (mode === 'off') return Object.assign(row, {state:'off', value:'Off  ·  tap to play the sound on the car speakers', run:useCarSpeakers});
+            if (mode === 'alsa') return video.aplay ? Object.assign(row, {state:'ok', value:'ALSA  ·  ' + video.aplay}) :
+                Object.assign(row, {state:'bad', value:'aplay is missing on the MGU: tap Fix to use the car speakers', run:useCarSpeakers});
+            if (!service) return Object.assign(row, {state:'bad', value:'Audio service mgu-gamestation-audio missing: update Video Hub in the MGU Store'});
+            const via = want === 'alsa' ? ' (ALSA has no aplay here)' : '';
+            if (routeError) return Object.assign(row, {state:'bad', value:'Car speakers' + via + '  ·  not connected (' + routeError + ')',
+                run:() => { routeError = ''; route.taken = false; say('Car audio is tried again with the next video.'); }});
+            return Object.assign(row, {state:'ok', value:'Car speakers' + via + (route.owner ? '  ·  connected' : '  ·  connects when a video plays')});
+        }
         function viewModel() {
             if (notice && Date.now() > notice.until) notice = null;
-            const m = {page, allowed:guard.allowed(), lock:guard.state(), lockHint:guard.hint(), notice,
+            const m = {page, allowed:playbackAllowed(), lock:guard.state(), lockHint:guard.hint(), notice,
                 currentId:current ? current.id : null};
             if (page === PAGE.LIBRARY || page === PAGE.YOUTUBE) {
                 m.list = listOf(page); m.list.total = entries(page).length;
                 listPage[page] = m.list.page;
             } else if (page === PAGE.PLAYER) {
-                const starting = !!video.resolving || (video.playing && video.frames === 0);
+                const starting = !!video.resolving || (video.playing && !video.audioOnly && video.frames === 0);
                 m.player = {title:current ? current.name : '', kind:current ? current.kind : '',
                     status:video.status, error:video.error, position:video.position, duration:video.duration,
                     playing:video.playing, paused:video.paused, ended:video.ended, busy:starting,
+                    soundOnly:!!video.audioOnly, showPicture:!!video.audioOnly && playbackAllowed(),
                     nearEnd:!!(video.duration && video.position + 15 >= video.duration - 1),
-                    picture:gpuReady() && video.fd !== null && video.frames > 0, warning:video.warning,
+                    picture:gpuReady() && !video.audioOnly && video.fd !== null && video.frames > 0, warning:video.warning,
+                    full:fullView(), controls:Date.now() < controlsUntil || !video.playing || video.paused,
+                    list:playlistSize(), afterEnd:END_LABEL[endMode()], repeat:endMode() !== 'stop',
+                    brightness:picture.label(), brightnessMode:picture.mode,
+                    fps:video.playing && !video.audioOnly && video.fps ? Math.round(video.fps) : 0,
                     screens:[{name:'CID', state:gpuReady() ? 'ok' : 'bad'}].concat(mirror.rows().filter(r => r.on)
                         .map(r => ({name:r.name, state:r.state})))};
             } else {
@@ -292,11 +590,12 @@ mgu.run({
         }
         function statusSnapshot() {
             return {
-                capabilities:{rendererV4:gpuReady(), ffmpeg:!!video.ffmpeg, ytDlp:!!video.resolver, aplay:!!video.aplay},
+                capabilities:{rendererV4:gpuReady(), ffmpeg:!!video.ffmpeg, ytDlp:!!video.resolver, aplay:!!video.aplay, carAudioService:carSocket.serviceUp()},
+                audio:{setting:ctx.settings.get('audio'), mode:audioMode(), route:safeText(route.info.state || ''), error:safeText(routeError)},
                 uplink:{state:uplink.status(), appLease:!!uplink.ownLease()},
                 phone:{serverListening:phone.listening, hasAddress:!!phone.currentHost(), firewallReady:!!network.ready,
                     firewallError:safeText(network.error || phone.error || '')},
-                vehicle:{speedState:guard.hint() || 'Parked and signal fresh', playbackAllowed:guard.allowed()},
+                vehicle:{speedState:speedStatus(), playbackAllowed:playbackAllowed()},
                 mirror:{mode:mirror.mode, active:mirror.active, connected:mirror.ready, targets:safeText(mirror.cr ? mirror.cr.targets : ''),
                     outputs:mirror.rows().map(r => ({name:r.key, state:r.state, value:safeText(r.value)}))},
                 player:{status:safeText(video.status), error:safeText(video.error), warning:safeText(video.warning), frames:video.frames,
@@ -313,8 +612,8 @@ mgu.run({
             if (changed('phoneAddress', !!phone.currentHost())) record('INFO', 'phone.address', phone.host ? 'Private address available' : 'No private address');
             const renderer = gpuReady();
             if (changed('renderer', renderer)) record(renderer ? 'INFO' : 'WARN', 'renderer.state', renderer ? 'READY' : 'NOT AVAILABLE');
-            const vehicle = guard.allowed() ? 'PARKED' : guard.hint();
-            if (changed('vehicle', vehicle)) record(guard.allowed() ? 'INFO' : 'WARN', 'vehicle.speed_state', vehicle);
+            const vehicle = speedStatus();
+            if (changed('vehicle', vehicle)) record(playbackAllowed() ? 'INFO' : 'WARN', 'vehicle.speed_state', vehicle);
         }
 
         /* ---------------- the HMI's bar, the header's tabs ---------------- */
@@ -327,6 +626,7 @@ mgu.run({
             else play(listOf(page <= PAGE.YOUTUBE ? page : PAGE.LIBRARY).items[0]);
         });
         ctx.ui.onClick('BTN_BACK', () => {
+            if (page === PAGE.PLAYER && fullView()) { setView(false); return; }
             if (page === PAGE.LOGS) open(PAGE.CONNECTION);
             else if (page === PAGE.PLAYER) open(origin);
             else open(PAGE.LIBRARY);
@@ -339,20 +639,34 @@ mgu.run({
             stop(); mirror.close(); phone.stop(); uplink.stop(); diagnostics.flush();
         });
 
+        /** What must also happen while the screen is hidden (the drawing loop then stops). */
+        function housekeeping() {
+            // Stale or missing speed must fail closed, even without another signal event.
+            if (!playbackAllowed()) halt(guard.hint(),
+                guard.fresh() ? 'safety.playback_stopped' : 'safety.signal_stale');
+            if (!front && foreground()) front = true;
+            atEnd();
+            if (!front) background(); else backInFront();
+            // Cluster / HUD: only while a video plays (or is paused) on the Player page and the car is parked.
+            mirror.configure(ctx.settings.get('mirror'));
+            mirror.setActive(guard.allowed() && page === PAGE.PLAYER && video.playing && !video.audioOnly && !!current, guard.allowed() ? 'player closed' : guard.hint());
+            mirror.tick();
+        }
+        const keeper = setInterval(housekeeping, HOUSEKEEPING_MS);
+        if (keeper.unref) keeper.unref();
+
         ctx.loop('MAIN', 12, () => {
             const now = Date.now();
             if (now - lastNetworkPoll > 2500) { lastNetworkPoll = now; refreshNetwork(); }
             // The phone server could not listen (port still held by an old instance): try again.
             if (!phone.http && now - lastPhoneRetry > 5000) startPhone();
-            // Stale or missing speed must fail closed, even without another signal event.
-            if (!guard.allowed()) halt(guard.hint(), 'safety.signal_stale');
+            housekeeping();
             if (now - lastStatePoll > 3000) { lastStatePoll = now; logStates(); }
             if (now - lastScan > 15000 && page === PAGE.LIBRARY) rescan();
-            // Cluster / HUD: only while a video plays (or is paused) on the Player page and the car is parked.
-            mirror.configure(ctx.settings.get('mirror'));
-            mirror.setActive(guard.allowed() && page === PAGE.PLAYER && video.playing && !!current, 'player closed');
-            mirror.tick();
-            const cv = ui.draw(ctx.canvas(W, H), ctx.theme(), viewModel(), actions);
+            const m = viewModel();
+            // Full screen: the video alone on the whole screen (no header, bar or HMI column) while it shows
+            if (typeof ctx.bare === 'function') ctx.bare(page === PAGE.PLAYER && fullView() && !!m.player && m.player.picture);
+            const cv = ui.draw(ctx.canvas(W, H), ctx.theme(), m, actions);
             return ctx.ui.image('MAIN_GFX', cv);
         });
     },

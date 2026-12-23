@@ -1,7 +1,138 @@
-# MGU Video Hub 0.3.3 (experimental)
+# MGU Video Hub 0.6.0 (experimental)
 
 An independent BMW iDrive 7 / MGU video app in `NamelsMissing/mgu-apps`.
 UI language: English. It never writes to vehicle control units.
+
+## What changed in 0.6.0
+
+Asked for in issue #29.
+
+- **Previous / next.** The player (window and full screen) has previous and next buttons beside -15 / +15 s once the video's list holds a second video. The list is the one the video came from: *Library* (uploads and USB) or *YouTube*. Next after the last video goes to the first. Previous more than 3 s into a video starts it again, as in the car's own media player.
+- **The steering wheel's track buttons.** The left / right track buttons on the multifunction steering wheel (and those on the centre console) work as previous / next while a video plays or the player is open (SOME/IP `SteeringWheelPushButton.statusSearchSwitch1`, `CenterStack.statusPushButtonSkip`; a held button counts once). The car's own audio source sees the same press, so the radio or another source may skip as well.
+- **Repeat and autoplay.** *Settings > When a video ends*: *Stop* (as before), *Repeat the video* or *Play the next video (autoplay)*; autoplay stops after the last video of the list. The button between *Full screen* and *Back to list* switches the same setting (*Repeat off*, *Repeat video*, *Autoplay next*).
+- Driving or in the background with the sound only, previous / next, repeat and autoplay go on with the sound of the next video (a local file without starting its picture first).
+
+## What changed in 0.5.0
+
+- **Plays on in the background.** Another app in front (navigation, radio menu) or the app's screen closed: the sound goes on, and parked with *Also show video on* set to the cluster or HUD, the picture goes on there. Back in front, the picture returns on the central display where the sound is. *Settings > In the background: Stop playback* stops as before. The drawing loop pauses while the app is hidden, so the speed check, the mirror and this switch now also run on their own 0.5 s timer.
+- **Full screen.** *Full screen* in the player (or *Settings > Player view*) shows the video alone on the whole display: no header, no button bar, no HMI column (where the kit runs the screen; in the standard layout, the whole app area). A tap or a controller press brings the controls (seek, play / pause, brightness, *Exit full screen*) for 5 s; *Exit full screen* goes back to the window.
+- **Brightness.** *Original* (the picture as decoded), *Automatic* (dark scenes are lifted gently and slowly, bright ones stay as they are) or *Manual* with - / + in the player (levels -5 to +5; the value in between switches the mode). It changes only the video's luma (a lookup table per frame, also on the cluster / HUD); the car's display settings are not touched.
+- **The video's own frame rate.** Up to 0.4.10 every video played at 15 fps, with every third frame of a 23.98 fps film dropped unevenly. Now ffmpeg delivers the video's rate up to 30 fps (a 50 or 60 fps video at 30) and names it; the player paces at that rate. *Settings > Frame rate: 15 fps* keeps the old load. A local video the MGU cannot decode in time (4 stalls within 20 s) goes on at 15 fps by itself (`decoder.too_slow`).
+- **A sharper picture on the cluster and in full screen.** *Decode resolution: Automatic* (the new default, once for everybody) decodes 960 x 540 in full screen and with the cluster mirror on (the cluster shows 852 x 480; 640 x 360 was scaled up), else 640 x 360. The cluster takes the video's rate up to 30 fps (was 15 fixed, and timing jitter cost it frames), the HUD up to 15 (was 10).
+- **Fewer short hangs of sound and picture (likely cause).** The 0.4.10 log showed Node's external memory going up and down by 15-49 MB: every pipe chunk was copied into a new, growing buffer (about 1 MB of garbage per frame), and 0.4.10 then forced a full collection every few seconds, which stops sound and picture for a moment. Frames are now put together in reused buffers, cluster frames go out of reused buffers too, and a collection is forced only above 220 MB (0.4.10 in the car: 122 MB).
+
+## What changed in 0.4.10
+
+- **The sound stays with the picture.** With 0.4.9 the sound of a YouTube video could run ahead of the picture, by about 10 s after the stream had stalled. The audio decoder followed the wall clock (`-re`). Held during a stall or a pause, it raced through the time it had "missed" once it went on, the car's PCM output dropped that burst, and the sound stayed ahead by the length of the stall. The decoder now runs freely, and Video Hub hands its PCM on in 20 ms steps up to where the picture is, plus about 0.1 s for the output's queue (0.25 s for `aplay`). While the picture waits, nothing is handed on and the output plays silence. Sound that arrives late (its own stream stalled) is skipped up to the picture (`audio.resync` in the log).
+- **Videos from a USB stick no longer close the app after a few seconds.** The MGU log showed the platform stopping Video Hub (`shutdown requested by MainApp`, Node at 145–171 MB) about 3–6 s after the start of a local 720p video with the HUD mirror on. The app ran with the platform's default limit of 192 MB, and the two decoders add about 80 MB (measured on the MGU with that file: video decoder 61 MB, 48 MB with two threads; audio decoder 22 MB). Now the limit is 384 MB (`memoryKB` in `app.json`), the video decoder uses two threads, Node collects the decoders' freed pipe buffers while a video plays, and the log records the memory every 30 s (`memory rss=… external=… heap=…`).
+- **YouTube survives a server error after seeking.** After a seek, YouTube's video server answered `5XX Server Error` and the decoder stopped (`decoder.exited code=8`). ffmpeg now reconnects by itself after a dropped connection or a 5xx answer. A stream that fails all the same is looked up again and continues where it stopped: the player shows *Reconnecting...*, at most twice per video within 2 minutes (`youtube.stream_retry`).
+- Sound only (driving): a stream that breaks off no longer shows *Finished*. Play continues from where the sound stopped.
+
+## What changed in 0.4.9
+
+- **The car-speaker check no longer times out.** Up to 0.4.8 every sound attempt ended with `Car audio: ALSA endpoint: probe timed out` (G31 log with 0.4.7, issue #24 with 0.4.5), the picture played without sound. Measured on an MGU (see Game Station 0.17.2): the SmartX endpoint `CarLifeMedia_CF_48_STEREO` opens and negotiates in about 50 ms, with or without a connected route. But the PCM helper, started by the audio service as `nobody`, stayed alive for another 10 s, because BMW's logging library retries at exit. Video Hub waited for that exit and gave up after 1.8 s (0.4.8: 5 s). The check now succeeds at the helper's status line.
+- **0.4.8 was based on a wrong guess** (the port answers only after the connect). The endpoint is checked **before** the route is connected again, so a failing check never takes the speakers from the radio.
+- **Releasing the route waits up to 3 s** for AudioManager to confirm the disconnect (was 360 ms).
+- Requires **GameStation PCM Output 0.4.1**: the helper ends at once after closing the endpoint.
+- The Connection page says plainly that the car speakers are not connected yet and shows the failed step in brackets, e.g. *Car speakers · not connected (ALSA endpoint: …)*. Before, the error text read like the audio source.
+- Not yet confirmed in a car: the sound through the connected CarLifeMedia route itself. If it stays silent, the log now gets past the check (`audio.car_connected`).
+
+## What changed in 0.4.8
+
+- **Sound on the car speakers connects.** With 0.4.7 (G31 log) the video played, but every sound attempt ended with `Car audio: ALSA endpoint: probe timed out`. Video Hub checked the SmartX port `CarLifeMedia_CF_48_STEREO` *before* asking AudioManager to connect CarLifeMedia, and that port does not answer until the source is connected. As in Game Station 0.16.5 (and Moonride), the source is now connected first and the port is checked afterwards; if the check fails, Video Hub disconnects its route and marks CarLifeMedia unavailable again before the next retry. The check may take up to 5 s (was 1.8 s).
+
+## What changed in 0.4.7
+
+- **Sound on the car speakers survives a pause.** Pausing stops the audio decoder; the PCM helper (GameStation PCM Output up to 0.3.1) quit after 160 ms without input, and the automatic retry then started a new decoder **during the pause**, so the sound played on while the picture stood still. The retry now waits for Resume and starts the sound where the video is then.
+- Requires **GameStation PCM Output 0.4.0**: it plays silence through a pause of up to 30 s instead of quitting, so resuming continues on the same connection, and its elastic queue with rate control absorbs the decoder's jitter (see `native/gamestation-audio/README.md`).
+
+## What changed in 0.4.5
+
+The sound is meant to work always:
+
+- **On out of the box:** *Audio output* now starts at **Car speakers** (was *Off*). A setting you
+  chose yourself is kept; *ALSA* without `aplay` still plays on the car speakers.
+- **Comes back by itself:** when the car route cannot be connected (speakers not ready yet,
+  AudioManager busy) or the connection to the audio service breaks, Video Hub tries again while
+  the video plays (after 2, 4, 8 s, then every 15 s) and the sound continues from where the video
+  is. The Player shows *trying again* meanwhile. Only a source the driver picked themselves
+  (radio, CarPlay) is not taken back automatically: Play / a new video takes the speakers again.
+- **YouTube while moving off:** a link still being looked up no longer stops when the car moves;
+  it plays on as sound only (or on the central display with *Central display playback while
+  driving*).
+
+## What changed in 0.4.4
+
+- **YouTube works on the car again** (checked with the car's log): every lookup failed with
+  `CERTIFICATE_VERIFY_FAILED - unable to get local issuer certificate`. The MGU has no public CA
+  certificates (only BMW's own in `/etc/ssl/certs`) and the Store's Python brings none, so yt-dlp
+  could not check YouTube's HTTPS certificate. The tool **`mgu-video-ytdlp` 1.1.1** brings the
+  Mozilla CA bundle (certifi 2026.11.20) and uses it; Video Hub requires 1.1.1, so updating Video
+  Hub in the Store installs it. The Player now says what to do instead of yt-dlp's cut-off line.
+- **App icon at the HMI's size:** 140 x 140 px like every other app tile (0.4.2's refined icon
+  was 256 x 256, so it was drawn too large in the installed-apps list). Same picture, scaled.
+- *Central display playback while driving* (0.4.2) is unchanged.
+
+## What changed in 0.4.3
+
+- **Sound only while driving.** New setting *When playback must stop while driving*:
+  **Picture off, sound goes on** (default) or *Stop playback* (as before). Whenever the picture
+  has to stop because the car moves (with *Central display playback while driving* off) or the
+  speed signal is not fresh, the picture's decoder, its frame buffer and the cluster / HUD layers
+  are gone at once; with an audio output on, the sound of the same video goes on from where the
+  picture was (car speakers or ALSA). The Player shows *Sound only*; Play / Pause, -15 s / +15 s
+  and Stop work for the sound. Other pages, closing the app or another screen in front keep the
+  sound; another video cannot be started meanwhile.
+- **Picture allowed again:** it does not come back by itself (no video popping up at a red
+  light). Play brings it back where the sound is.
+- With *Audio output: Off*, or a YouTube link still being looked up, playback stops as before.
+  A paused video stays paused as sound only.
+- Not yet run on a car.
+
+## What changed in 0.4.2
+
+The app icon uses a smaller play symbol within the existing tile.
+
+**Settings > Central display playback while driving** is off by default. When
+enabled, the central display can continue playback with a fresh vehicle-speed
+signal while the car is moving. The instrument cluster and head-up display
+still require the car to be stationary. If the speed signal goes stale,
+playback stops on all displays.
+
+## What changed in 0.4.1
+
+- **Clean handover on the cluster and HUD** with a map app on the cluster (e.g. Waze on Cluster)
+  and Cluster Lyrics: all of them share cluster-render's `map` window, where layers are stacked
+  by class. Cluster Lyrics draws an exclusive overlay, which hid Video Hub's picture (class
+  `content`) underneath. The video is now an exclusive overlay (z 900): while it plays, the map
+  app's and the lyrics' layers are suspended (kept, not drawn); nothing is hidden before its first
+  frame. Stop, moving off, leaving the Player or closing Video Hub drops it, and the map or the
+  lyrics come back by themselves, as they were. Only cluster-render's `alert` class stays above.
+- In version 0.4.1, playback was parked only. Video on the central display, cluster or HUD while driving is
+  not offered.
+- Not yet run on a car: the handover with Waze on Cluster and Cluster Lyrics.
+
+## What changed in 0.4.0
+
+Fixes for [issue #24](https://github.com/NamelsMissing/mgu-apps/issues/24) (G31, iDrive 7):
+
+- **Buttons on the page respond again:** where the kit does not run the whole screen (another
+  CID size than 1920 x 720, such as the 8.8" display, or *Screen layout: Standard*), the
+  renderer still sent the page's touches to the app, but the kit only handled the header's
+  tabs and dropped every other tap. Library entries, -15 s / +15 s, Stop, Back to list,
+  Check again, Logs and the Fix chips did nothing; only the tabs and the HMI's own bar
+  buttons worked. The kit now runs a tapped page button there too (`kit/runtime/display.js`;
+  every kit app benefits once rebuilt).
+- **Sound on the car speakers:** new *Audio output: Car speakers (recommended)*. Like
+  GameStation 0.14.0, Video Hub borrows the CarLifeMedia source (unused outside China): it is
+  marked available while a video plays, connected to the front speakers, and the PCM goes
+  through the Store tool `mgu-gamestation-audio` 0.3.0 (0.3.1 since Video Hub 0.4.3: the helper starts on the car) (now required by Video Hub, installed with
+  it). The connection is released when playback stops. *ALSA* needs an `aplay` that no stock
+  MGU has; with ALSA chosen and no `aplay`, Video Hub now plays on the car speakers instead.
+- **Connection: the chips do something.** A row that is not ready (*Fix* / *Wait*) answers a
+  tap: Audio switches to the car speakers (or tries the car route again), the others check
+  again. *Audio: Off* offers *Turn on*.
+- Not yet run on a car: the CarLifeMedia route for video sound (tested on GameStation).
 
 ## What changed in 0.3.3
 
@@ -172,7 +303,8 @@ A/V offset after a pause need a check in the car.
   exposes a listening port on the car's Wi-Fi interfaces.
 - **Player**: video over mgu-render's protocol v4 (I420 frames in a 3-slot
   `/dev/shm/mgu-video-*` ring, 15 frames per second, paced by the app);
-  pause/resume, 15-second seek, play again, stop. Touch targets and iDrive
+  pause/resume, 15-second seek, play again, stop, previous / next (also with the
+  steering wheel's track buttons), repeat and autoplay. Touch targets and iDrive
   navigation are provided by the shared MGU kit.
 - **Diagnostics / Logs**: open **Connection → Logs**
   to view the latest events and scan a QR code that downloads a JSON report

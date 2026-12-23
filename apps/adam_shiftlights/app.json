@@ -1,8 +1,8 @@
 {
   "id": "adam_shiftlights",
   "title": "TJM Shift Lights",
-  "description": "RPM shift lights on the instrument cluster and HUD, with per-drive-mode thresholds and a cold-engine limit",
-  "version": "0.4.5",
+  "description": "RPM shift lights on the instrument cluster and HUD, with per-drive-mode thresholds and a cold-engine limit; boost and oil gauges and a heat-soak mark (the car pulling power back on a hard pull) on the HUD",
+  "version": "0.4.7",
   "mguAppStartType": "autostart",
   "vendor": "TJM",
   "loggingId": "OB28",
@@ -21,11 +21,22 @@
     },
     "de.bmw.infotainment.drivingexcitement.FES": {
       "statusFESVehicleDynamicSwitchHMI": "s",
-      "_optional": "the car's drive mode: the 'Drive mode fallback' setting is used instead"
+      "statusActualValueTorque2": "rs",
+      "statusSwitchDriveDynamicSport2": "rs",
+      "_optional": "the car's drive mode, boost and torque: the 'Drive mode fallback' setting is used instead, the boost gauge shows dashes and the HEAT SOAK mark never shows"
     },
     "de.bmw.infotainment.vehicle.Vehicle": {
       "statusDayNightChangeOver": "rs",
-      "_optional": "the car's day / night: Night dim Auto then stays at full brightness (On and Off still work)"
+      "statusNewCurrentUnitsStatusExt": "rs",
+      "_optional": "the car's day / night and units: Night dim Auto then stays at full brightness (On and Off still work), and the boost is read as bar"
+    },
+    "de.bmw.powertrain.AcceleratorPedal": {
+      "AngleAcceleratorPedal": "s",
+      "_optional": "the accelerator pedal: without it the HEAT SOAK mark never shows"
+    },
+    "de.bmw.infotainment.vehicle.CDS2": {
+      "statusLateralAccelerationMassCenter": "rs",
+      "_optional": "lateral g: without it a corner is not told apart from a power pull-back by the HEAT SOAK rule"
     }
   },
   "screens": [
@@ -339,6 +350,24 @@
         "95": "95 px right",
         "100": "100 px right"
       }
+    },
+    {
+      "key": "hudBoost",
+      "label": "HUD boost gauge",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "hudOil",
+      "label": "HUD oil gauge",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "hudSoak",
+      "label": "HUD heat-soak warning",
+      "type": "bool",
+      "default": true
     },
     {
       "key": "clusterStyle",

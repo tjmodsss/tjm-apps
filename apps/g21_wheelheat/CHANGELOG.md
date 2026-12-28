@@ -1,5 +1,56 @@
 # Heating Comfort changelog
 
+## 0.6.10
+
+Logs of a G30 of 26 and 27 December (#30): many read requests got no reply, and the head unit's transport then turned further requests away for 2-4 s. In one drive the passenger seat, in the next the driver seat was given up. Why replies get lost in that car is not known yet; the new `DIAG TRAFFIC` log line is meant to show it. Checked with offline simulations only, not in a car.
+
+- A read without a reply is asked once more at once, and it no longer uses up one of the six start attempts. An ON command whose result is unknown is still never repeated.
+- Identity and coding of a seat module are checked during the 15 s cold dwell and confirmed once per ignition instead of before every command. The seat level is still read directly before every command.
+- A heater planned within the 2-minute start window keeps trying until 4 minutes after ignition ON.
+- Steering wheel (and seats driven by the BDC): the renewal starts 60 s before the BDC timer ends instead of 12 s, so lost replies no longer end the heating after about 4 minutes. A single OFF reading after that timer no longer ends the cycle.
+- If the OFF of a seat module cannot be sent, the log says `OFF NOT SENT`; the app then reads whether the module switched off by itself (`SEAT OFF`) and only otherwise reports `STOP UNCONFIRMED`.
+- Rear window / defrost: unanswered IHKA reads before the start are repeated instead of giving up after three.
+- New log line `DIAG TRAFFIC` (at most once a minute, only if something was unusual): own requests answered / without reply / late / turned away, and control unit and identifier of replies to other apps. Reply data are never logged.
+- The console no longer lists the app's own events a second time as `SDK` lines.
+
+## 0.6.9
+
+- Fix (cars whose steering wheel or seats are heated by the BDC, e.g. G21): turning off **Steering wheel heating** or a seat's heating setting while it heats now switches that heater OFF. Before, it kept heating, including renewals, until the configured time ended.
+- Fix: turning off **Automatic heating** while heating now sends OFF for the heaters the app switched on. Before, the OFF was refused because the setting was already off, and the BDC timer ran on for up to 4 minutes. ON commands still require the setting.
+- An OFF at the end of the heating time that fails is repeated like STOP (up to 3 tries; one the head unit turned away does not count). Before, it was sent only once.
+- Checked with offline simulations only, not in a car.
+
+## 0.6.8
+
+Report from a G30 (#30): the head unit's diagnostic transport repeatedly answered `APP_REQUEST_TEMPORARILY_NOT_ACCEPTED`. Such a request is turned away before it reaches the car. The seat code did not change between 0.6.5 and 0.6.7; these weaknesses already existed and show up when the transport is busy. Why it was busy in that car is not known. Checked with offline simulations only, not in a car.
+
+- A request the transport turned away is repeated up to three times (about 2 s). Before a repeated seat write the seat is read again, so a level set by hand is never overwritten. A command that may have reached the car is still never repeated blindly.
+- Attempts in which nothing was sent no longer use up the six start attempts; the app keeps trying until the 2-minute start window ends. Before, both seats could be given up after about 70 s.
+- `Diagnostic guards not ready` names the reason, and the 3 s pause between two writes is checked against the clock (it could end a moment too early and block the second seat).
+- A seat renewal that could not be sent is repeated while the previous command is still active, instead of ending the seat cycle at once.
+- OFF that could not be sent is repeated (seat modules: until 110 s after the last ON) instead of three tries within a few seconds. Meanwhile the Comfort tab shows `SWITCHING OFF, WAITING FOR ECU` instead of `CYCLE FINISHED`.
+- Rear window / defrost: if the app's own press takes effect late, the app keeps the timer. Before, it could report `already ON, left to driver` and never switch OFF. If the state is unreadable after the press, the timer runs too.
+- Rear window / defrost: at the end of the timer the app keeps reading for up to 3 minutes until it can switch OFF, instead of giving up after three failed reads. It still never presses without a fresh reading that shows ON.
+- **False "manual control".** The app now remembers what it switched ON itself (also across ignition changes and restarts, only as long as that command can last). A heater still ON from the app's own command after a short stop, or one the BDC switched on although it answered with an error, is taken over with timer and OFF. A control unit timer that simply ran out is logged as `HEATER TIMER ENDED`, not as `MANUAL OVERRIDE`. A heater that was ON without an app command, or a different seat level, is still left alone.
+- Rear window / defrost keep their timer across a short stop (`WINDOW RESUMED`). Before, the timer was lost and the app never switched them OFF.
+- A steering-wheel or BDC seat reading that was 30-60 s old was accepted but could not be used and cost start attempts; it is now read again.
+- One unanswered BDC identity request at start keeps the stored control-unit profile and is repeated after about 3 s instead of 20 s.
+- A clock set back by the head unit after a write no longer stalls the app's control loop.
+- **Test next ignition ON** stays switched on until it is used and can be switched off again. Before, the switch jumped back at once although the test was armed.
+
+## 0.6.7
+
+- **Windscreen now means defrost (air).** The option pressed the climate panel's heated-windscreen key (`0x1A`, HFS). Cars without an electrically heated windscreen, like the G21 in the logs of 22 and 23 December, accepted the press and did nothing (`WINDOW START FAILED Windscreen: still OFF after 2 button presses`). The setting **Windscreen defrost (air)** now presses the defrost key (`0x03`, `ENTFROSTUNG`) and reads its state from `D8DB` byte 7 (`STAT_KLIMA_VORN_PRG_DEFROST_EIN`), identical in IHKA_G05 and IHKA_G11. Same rules as before: press only after a fresh read showing the opposite state, app timer (default 3 min), OFF by a second press.
+- The precautionary release of both keys at every app start (0.6.6) is removed. The logs showed every release confirmed by the IHKA; a release is repeated only when it was not confirmed.
+- Rear window on 23 December: the IHKA reported it OFF at 11:58:20, 27 s before the app timer, so the app pressed nothing more (`WINDOW MANUAL OFF`). No held key was found in the logs.
+
+## 0.6.6
+
+- Fix (report of 23 December: rear window stayed ON and could be switched off neither with the button nor in the app): the app presses the climate panel key virtually (`31 01 A126`, press then release). The release was sent only once and never checked; if it got lost, the key stayed *held* in the IHKA and the physical button no longer worked either. The release is now repeated up to three times until the IHKA confirms it; a still unconfirmed release is retried every 3 s and blocks every further press (`WINDOW KEY HELD` / `WINDOW KEY RELEASED`). As a precaution both keys (rear window, windscreen) are released once at every app start when window heating is enabled, which also frees a key left held by 0.6.0–0.6.5.
+- Fix: switching OFF is always allowed. Before, the OFF press was refused once *Automatic heating* had been turned off in Settings, so disabling it left the window ON.
+- Fix (windscreen did not switch ON): a press refused because the diagnostic channel was busy (seat or steering-wheel command at the same moment) counted as one of the two press attempts, so the windscreen could be given up for the drive without any press reaching the car. A busy channel is now retried and no longer counts.
+- The `WINDOW PRESS` log line starts with the release result, because the line is capped and the long press reply used to hide it.
+
 ## 0.6.5
 
 - The settings **Experimental SMFA driver heating** and **Experimental SMBF passenger heating** are gone. Seat modules are detected and used automatically: **Driver seat heating** and **Passenger seat heating** heat through SMFA/SMBF whenever detection finds a verified seat module (FAS_G11/BFS_G11 with 2-circuit heating, BDC_G05 or BDC_G11 not driving the seat itself). All safety checks stay: live identity and coding, a fresh OFF reading before the first ON, no write over a level set by hand. Turning a seat's heating setting off sends OFF for an app-owned activation. If a seat module is installed but a condition is missing, the Comfort tab and the `SKIP` line name it (`SMFA: …`, `SMBF: …`). The route label no longer says *read-only*.

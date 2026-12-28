@@ -1,14 +1,35 @@
-# MGU Video Hub 0.6.0 (experimental)
+# MGU Video Hub 0.6.3 (experimental)
 
 An independent BMW iDrive 7 / MGU video app in `NamelsMissing/mgu-apps`.
 UI language: English. It never writes to vehicle control units.
+
+## What changed in 0.6.3
+
+Reported in issue #29: with 0.6.2 the short hangs of picture and sound are much rarer, but not gone.
+
+- **A late picture no longer stops the sound.** Up to 0.6.2 the sound was held whenever no decoded frame was waiting. Now it goes on for up to 1 s; the frames whose time has passed are left out, so the picture is back where the sound is. If the picture is later than that, both wait as before, and the picture goes on where the sound stopped; for the next 20 s every stall then holds both at once, as in 0.6.2 (a decoder that is too slow altogether). Without sound nothing is left out.
+- **More sound in reserve.** Only about 0.1 s of sound waited in the car's output, so any hold-up of the app itself of that length was heard, while the picture hung too. Video Hub now asks **PCM Output 0.5.0** (`mgu-gamestation-audio`, installed with it) to keep 0.3 s. *Pause* therefore lets the sound end about 0.3 s after the picture; stop, seek and previous / next are silent at once, as before.
+- The sound starts exactly at the picture (a start up to 0.3 s behind was corrected by the output with a small cut).
+- The memory line in the log also shows late pictures (`late=`), frames left out (`skipped=`), gaps in the car's sound output (`soundgaps=`, a pause counts as one) and the reserve (`lead=`).
+- Checked on a host only, with the real audio service and helper on a simulated sound card and hold-ups put in on purpose (decoder held for 0.3 to 1.3 s, app blocked for 0.12 to 0.3 s, 20 s each): 1 sound gap instead of 24. A hold-up of the app itself is still seen as a short hang of the picture. **Not yet run on a car.**
+
+## What changed in 0.6.2
+
+- **Fewer short hangs of picture and sound.** Only 3 decoded frames (about 0.1 s) waited between ffmpeg and the screen. Any short hold-up of the decoder (the MGU busy elsewhere, a slow read from the stick, a stream that is late) emptied that queue: the picture waited, and the sound was held with it so that it stays in sync, a split-second hang of both. Now about 0.8 s of frames wait (at most 24 frames, 19 MB at 960 x 540). At the start and after a stall the picture goes on once 0.3 s of frames are there again (at most 1.5 s later), not with the very next frame, which used to stall again at once. On the host, with the decoder held for 300 ms every 1.5 s: 0 stalls at a steady 25 fps (0.6.1: 4 stalls, and then the fallback to 15 fps).
+- The diagnostic log is written in the background; a synchronous write to the flash every 30 s (with the memory line) could hold up the app for a moment.
+- The memory line in the log also shows the queue (`queue=<frames>/<room>`), the stalls since the last line (`stalls=`) and the app's longest hold-up (`lag=<ms>ms/<count over 100 ms>`), so a hang left in the car can be told apart: decoder (stalls) or the app itself (lag).
+
+## What changed in 0.6.1
+
+- **The track buttons work.** On the reporter's BMW the steering wheel's and the centre console's track buttons report the names of their values (`SUCHLAUF_AUFWAERTS_MENUE_SKIP_RECHTS`, `TASTE_SKIP_MINUS_LINKS_BETAETIGT`, ...), not numbers; 0.6.0 only took numbers and ignored every press. Both are taken now (patch from issue #29, tested by its reporter in the car).
+- **Short press and hold.** A short press is previous / next when the button is let go (Previous more than 3 s into a video starts it again). Held, the button seeks -15 / +15 s after one second and then every second, and letting it go changes nothing else. A hold stops seeking by itself after 15 s, in case the release is not received. The log records `player.track_button`, `player.track_seek` and `player.track_release`.
 
 ## What changed in 0.6.0
 
 Asked for in issue #29.
 
 - **Previous / next.** The player (window and full screen) has previous and next buttons beside -15 / +15 s once the video's list holds a second video. The list is the one the video came from: *Library* (uploads and USB) or *YouTube*. Next after the last video goes to the first. Previous more than 3 s into a video starts it again, as in the car's own media player.
-- **The steering wheel's track buttons.** The left / right track buttons on the multifunction steering wheel (and those on the centre console) work as previous / next while a video plays or the player is open (SOME/IP `SteeringWheelPushButton.statusSearchSwitch1`, `CenterStack.statusPushButtonSkip`; a held button counts once). The car's own audio source sees the same press, so the radio or another source may skip as well.
+- **The steering wheel's track buttons.** The left / right track buttons on the multifunction steering wheel (and those on the centre console) work as previous / next while a video plays or the player is open (SOME/IP `SteeringWheelPushButton.statusSearchSwitch1`, `CenterStack.statusPushButtonSkip`). The car's own audio source sees the same press, so the radio or another source may skip as well.
 - **Repeat and autoplay.** *Settings > When a video ends*: *Stop* (as before), *Repeat the video* or *Play the next video (autoplay)*; autoplay stops after the last video of the list. The button between *Full screen* and *Back to list* switches the same setting (*Repeat off*, *Repeat video*, *Autoplay next*).
 - Driving or in the background with the sound only, previous / next, repeat and autoplay go on with the sound of the next video (a local file without starting its picture first).
 

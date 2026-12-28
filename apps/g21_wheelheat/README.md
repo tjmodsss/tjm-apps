@@ -2,7 +2,7 @@
 
 **Status: Stable** · **Platform: BMW MGU / iDrive 7**
 
-Automatically control the seat, steering-wheel, rear-window and windscreen heating on a compatible BMW. The app also provides manual controls and a diagnostics view.
+Automatically control the seat, steering-wheel, rear-window heating and windscreen defrost on a compatible BMW. The app also provides manual controls and a diagnostics view.
 
 ## Features
 
@@ -11,7 +11,7 @@ Automatically control the seat, steering-wheel, rear-window and windscreen heati
 | Automatic heating | Starts a heating cycle when the saved settings and vehicle conditions allow it. |
 | Temperature settings | Choose when automatic heating should activate. |
 | Heating duration | Configure the heating period and repeat-cycle delay. |
-| Window heating | Rear window (default 6 min) and windscreen, if fitted (default 3 min), switched by the climate panel's own buttons (0.6.0). |
+| Window heating | Rear window heating (default 6 min) and windscreen defrost (air, default 3 min, since 0.6.7), switched by the climate panel's own buttons. |
 | Manual stop | Stop the app's active heating cycle. |
 | Diagnostics | View heating commands, ECU responses and session logs in a scrollable console. |
 
@@ -42,6 +42,8 @@ Route per channel:
 - Unresolved routes are retried: up to 5 runs per ignition (20–30 s apart), then every 10 min; a new
   ignition starts again. Confirmed-absent modules are not polled again.
 - Each selected seat can wait for route detection throughout the two-minute ignition start window.
+- A heater planned in that window keeps trying until 4 minutes after ignition ON if the diagnostic channel loses
+  its requests (0.6.10). `DIAG TRAFFIC` in the log shows lost, late and refused requests and other apps' traffic.
   A detected heating channel can start while the other channels are still being checked.
 - Seat ON/EXTEND is checked against the route again right before every write. If a route stops being
   verified during a session, the app cancels the schedule and requests a guarded OFF through the
@@ -70,8 +72,12 @@ manually tested SMFA level 2, OFF and the renewable timeout on a 2021 G05. See
 [issue #2](https://github.com/NamelsMissing/mgu-apps/issues/2)
 and [the diagnostic definitions](../../docs/sgbd-seat-heating.md).
 
+Turning off **Automatic heating**, **Steering wheel heating** or a seat's heating setting while it heats sends
+OFF for the heaters the app switched on, also when they run through the BDC (0.6.9). They do not start again
+before the next eligible ignition.
+
 The "Test next ignition ON" switch also works while the app is already running, and it applies
-to exactly one ignition.
+to exactly one ignition. It stays on until it is used (0.6.8) and can be switched off again before that.
 
 ## Seat-module heating
 
@@ -85,8 +91,8 @@ BDC_G11 since 0.6.4: `D737` / `D72A`, or its own seat heating reported as not fi
 missing, the Comfort tab and the `SKIP` log line name it, for example `SMFA: BDC variant … not verified`.
 
 The first request requires a fresh, valid OFF reading. The app renews the same acknowledged level
-about once per minute when the remaining duration needs it. Every renewal and OFF checks the module's
-identity and current level. If the module reports a different level, the app relinquishes control.
+about once per minute when the remaining duration needs it. Every renewal and OFF reads the module's
+current level first; its identity and coding are confirmed once per ignition (0.6.10). If the module reports a different level, the app relinquishes control.
 A manual selection of the same level produces the same readback. Changing the configured level
 ends the current seat-heating cycle, and the new setting applies at the next eligible start.
 Commands and acknowledgements are tracked independently for each seat.
@@ -96,22 +102,25 @@ Grot's vehicle test confirmed the driver's level-2 command. The passenger's cont
 behavior still need a vehicle test.
 
 The app requests OFF when its configured duration ends, when the user presses STOP or when the
-seat's heating setting is turned off. OFF requires fresh vehicle speed and an active ignition. If the app cannot
-send OFF, shutdown depends on the module. Grot observed an approximately 120-second timeout at
+seat's heating setting is turned off. OFF requires fresh vehicle speed and an active ignition. A renewal
+or OFF that the head unit's diagnostic transport turns away (`APP_REQUEST_TEMPORARILY_NOT_ACCEPTED`) is
+repeated while the last ON is still active (0.6.8). If the app still cannot send OFF, shutdown depends on the module. Grot observed an approximately 120-second timeout at
 the driver's SMFA.
 
-## Rear window and windscreen heating (0.6.0)
+## Rear window heating and windscreen defrost
 
 Settings: **Rear window heating** / **Rear window duration** (default 6 min) and
-**Windscreen heating (if fitted)** / **Windscreen duration** (default 3 min). Both are off
+**Windscreen defrost (air)** / **Windscreen defrost duration** (default 3 min). Both are off
 until switched on and need **Automatic heating on cold startup**. They start in the same
 cold start as the seats and wheel (temperature limit, parking time, start window).
 
 How it works (IHKA_G05.prg / IHKA_G11.prg, address `0x78`):
 
-- Status: `22 D8DB` byte 5 (`STAT_KLIMA_VORN_PRG_HHS_EIN`) and byte 6 (`..._HFS_EIN`):
-  0 off, 1 on, 2 pulsed, 255 invalid.
-- Switching: routine `31 01 A126` (`TASTEN_KLIMA_BT`) with key `0x02` (HHS) or `0x1A` (HFS):
+- Status: `22 D8DB` byte 5 (`STAT_KLIMA_VORN_PRG_HHS_EIN`: 0 off, 1 on, 2 pulsed, 255 invalid)
+  and byte 7 (`STAT_KLIMA_VORN_PRG_DEFROST_EIN`: 0 off, 1 on).
+- Switching: routine `31 01 A126` (`TASTEN_KLIMA_BT`) with key `0x02` (HHS) or `0x03`
+  (`ENTFROSTUNG`, defrost program). Until 0.6.6 the windscreen option pressed `0x1A`, the
+  heated-windscreen key; on cars without an electrically heated windscreen nothing happened:
   first *pressed* (1), then always *released* (0). This is a virtual press of the climate
   panel button, so it **toggles** the heater through the normal vehicle logic and the
   physical buttons keep working.
@@ -120,9 +129,11 @@ How it works (IHKA_G05.prg / IHKA_G11.prg, address `0x78`):
   A window that is already ON is left alone. If you switch it off with the button, the app
   notices it (status read every 30 s) and does not press again.
 - The timer runs in the app. When it ends, or on **STOP**, the app reads the status and presses
-  once more to switch off. The vehicle may also switch the heaters off by itself earlier.
-- If the press reply reports the windscreen button as *not installed*, the windscreen is
-  skipped for that drive.
+  once more to switch off. If the status is unreadable then, it keeps reading for up to 3 minutes
+  (0.6.8). The vehicle may also switch the heaters off by itself earlier.
+- After a short stop the app keeps the timer of a window it switched on itself (0.6.8).
+- If the press reply reports the defrost button as *not installed*, it is skipped for that drive.
+- If the IHKA does not confirm a key release, the release is repeated before any other press.
 - Only IHKA_G05 (index `0F2830`) and IHKA_G11 (`0F21B0`, G30/G11; identical tables, 0.6.3) are used:
   the app reads `22 F150` once per drive before the first press. Other variants (IHKA_G09, unknown)
   are skipped, because their status bytes and button codes are not verified.

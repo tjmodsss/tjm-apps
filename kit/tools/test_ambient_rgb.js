@@ -464,6 +464,61 @@ ok(Math.round(S.hueOf([0, 0, 255])) === 240 && S.hsv(120, 1, 1).join() === '0,25
     ok(writes.some((w) => w[0] === 0xda && (w[2] === door.nad || w[2] === 0) && w[3] === 1), 'carOwn off: our colour on it again');
     lights.stop();
 
+    // the body module silent while driving (#360): the log says the speed and who still answers, once in a while, by reads only
+    {
+        const said = [], asked = []; let quiet = true, kmh = 47.6;
+        const q = new Lights({ known: [{ bus: 0, nad: 1, loc: 0x0f, name: 'Passenger front door line' }], log: { info: (m) => said.push(m), warn: (m) => said.push(m) }, speed: () => kmh,
+            diag: { physical: async (at, sid, d) => { await sleep(2); if (sid === 0x22) asked.push(at); if (at === 0x12) return [0x62].concat(d, [1, 2, 3]); if (at === 0x10) return [0x7f, 0x22, 0x22]; return quiet ? null : [sid + 0x40].concat(d.slice(0, 2)); } } });
+        q.show(look('solid', { upper: { rgb: [1, 2, 3], bright: 50 } }));
+        const line = () => said.find((m) => /^lights: silent/.test(m)) || '';
+        await until(() => !!line());
+        ok(/since 48 km\/h, now 48 km\/h: body module 40 no answer, gateway 10 refuses \(22\), engine unit 12 answers/.test(line()), 'silent: the speed and who answers (' + line() + ')');
+        ok(asked.join() === [0x40, 0x10, 0x12].join(), 'silent: one read each');
+        q._pauseTill = 0; q._kick(); await until(() => said.filter((m) => /pausing/.test(m)).length >= 2); await sleep(50);
+        ok(asked.length === 3, 'silent again at once: not asked again within a minute');
+        quiet = false; kmh = 0; q._pauseTill = 0; q._kick();
+        await until(() => said.some((m) => /answered again/.test(m)));
+        ok(said.filter((m) => /answered again after \d+ s, at 0 km\/h/.test(m)).length === 1, 'answering again: said once, with the speed');
+        q.stop();
+    }
+
+    // a car that takes no writes while it moves but answers reads (#360, an XM): learned, then colours held as long as a write can
+    {
+        const holds = [], said = []; let kmh = 0, learned = 0, tried = 0;
+        const q = new Lights({ known: [{ bus: 0, nad: 1, loc: 0x0f, name: 'Passenger front door line' }], log: { info: (m) => said.push(m), warn: () => {} }, speed: () => kmh,
+            diag: { physical: async (at, sid, d) => { await sleep(1); if (sid === 0x22) return [0x62].concat(d, [1, 2, 3]); tried++; if (kmh > 5) return null; holds.push(d[8]); return [sid + 0x40].concat(d.slice(0, 2)); } } });
+        q.on('quietDriving', () => learned++);
+        q.show(look('solid', { upper: { rgb: [1, 2, 3], bright: 50 } }));
+        await until(() => holds.length >= 1);
+        ok(holds[0] === 60 && !q.quietDriving, 'a colour is held 60 s to start with');
+        kmh = 30; q.show(look('solid', { lower: { rgb: [9, 9, 9], bright: 50 } }));
+        await until(() => learned === 1, 9000);
+        ok(q.quietDriving && learned === 1 && said.some((m) => /takes no light writes while driving/.test(m)), 'no write answered at speed, reads answered: learned');
+        await sleep(100); const n = holds.length, t0 = Date.now(), was = tried;
+        await sleep(700);
+        ok(tried === was, 'still driving: the pause is kept');
+        kmh = 0;
+        await until(() => holds.length > n, 6000);
+        ok(holds[n] === 254 && Date.now() - t0 < 3000, 'standing again: written at once, held 254 s (' + holds[n] + ')');
+        // the next drive: nothing sent at all while it moves, the colour written anew as soon as it nearly stands (#360)
+        await sleep(1500); kmh = 23; await sleep(700); const at = tried, had = holds.length;
+        q.show(look('solid', { upper: { rgb: [7, 7, 7], bright: 50 } })); await sleep(700);
+        ok(tried === at && /when the car stops/.test(q.error || ''), 'moving: nothing sent, and it says so (' + q.error + ')');
+        kmh = 3; await until(() => holds.length > had, 3000);
+        ok(holds[had] === 254 && q.error === null, 'nearly standing: written, held 254 s');
+        await sleep(1200); kmh = 40; await sleep(700); const g = holds.length; q.carColour(); await sleep(700);
+        ok(holds.length === g, 'given back while moving: waits too');
+        kmh = 0; await until(() => holds.length > g, 3000);
+        ok(holds.length > g && !q.scene, 'given back at the stop');
+        q.show(look('solid', { upper: { rgb: [1, 2, 3], bright: 50 } })); await sleep(100);
+        q.overlay('turn', () => true, (t, on) => ({ rgb: on ? [0, 230, 60] : [0, 0, 0], bright: 100 }));
+        const m = holds.length; await until(() => holds.length > m + 1);
+        ok(holds[holds.length - 1] === 5, 'a turn signal\'s glow: still 5 s');
+        q.stop();
+        const w = new Lights({ known: [], log: { info: () => {}, warn: () => {} }, diag: {}, quietDriving: true });
+        ok(w.quietDriving === true, 'remembered'); w.stop();
+    }
+
     // control: the driver's look, driving modes, favourites
     const values = { follow: true, keep: true, welcome: false, sportPulse: true, nightDim: true, flashAlerts: true }, fns = [];
     const settings = { get: (k) => values[k], set: (k, v) => { values[k] = v; fns.forEach((f) => f(k, v)); }, onChange: (f) => fns.push(f) };

@@ -18,6 +18,10 @@ says it is a V8, then `0x13` is probed). BMW's SGBD takes the same `60FD` values
 (`GER_EL_AGK`): `2F 611E 03 <% x 81.92>` (open 100 %, closed 0 %), `2F 611E 00` hands it back.
 Not yet tried on a V8 (#214).
 
+A DME that answers `conditions not correct` (NRC `22`) has the command but does not take it at that
+moment: the tab says the engine refuses it right now, and *Hold* asks again. The controlled flap's
+refusal is named only by a DME that has it.
+
 The tab shows the rear silencer (`muffler_img.js`: the picture as ~16k cells on the device
 pixel grid, drawn once into a cached layer; the software renderer gets it as pixels) with the
 flap's butterfly turning in the right tailpipe, and four buttons:
@@ -29,11 +33,19 @@ flap's butterfly turning in the right tailpipe, and four buttons:
 | OEM | the flap handed back to the DME |
 | Drive mode | the flap follows the driving mode (FES) on every change: Sport / Sport+ / Sport Individual → Open; Comfort / Comfort+ / Comfort Individual / Adaptive → OEM; Eco Pro / Eco Pro+ / Eco Pro Individual → Close. On a plug-in hybrid (330e, X5 45e ...): Sport / Sport Individual / Sport+ / Boost → Open; Hybrid / Hybrid Comfort → OEM; Hybrid Eco / Electric / Electric Individual → Close. The line under the state word names the driving mode. Open, Close or OEM stop following it. Saved with the settings (key `driveLink`, not in the menu), so it is still on after the next start |
 
+**With MHD picked** (*Tuning software*, below; still behind the *Exhaust Flap* arm switch) the tab uses MHD's own flap
+setting instead, the one in MHD's menu in the cluster: `2F 02 00` OEM, `2F 02 01` open, `2F 02 02` closed, sent once.
+The DME keeps it, so *Hold* and *Close: hand back above* do not apply. The DME's setting is read whenever the app looks
+for the DME, and every 2 s while the tab is on screen with the ignition on (`mhd.js`). Until it has been read, nothing
+is selected. A DME that doesn't have MHD's flap command (a tune without it) gets BMW's job instead, with *Hold* and
+*Close: hand back above* as without a tune.
+
 What the flap should do is `auto.js`; every command still goes through `controller.js`.
 
 | Setting | Default | |
 |---|---|---|
 | Hold Open / Close | On | the DME lets a tester's command go after ~20 s: On sends Open / Close again every 15 s, or every 5 s (so the flap opens again sooner after the engine starts on its own strategy, issue #342) (armed only); Off lets the car take over |
+| Open after every start | Off | the flap opens by itself after every start and is held, without opening the app (issue #364; armed, with Hold on). Open, Close or OEM pressed later counts until the next start. Drive mode, when chosen, is followed instead; MHD's flap keeps its own setting. The app starts with the car for this and stays idle, sending nothing, while it is off |
 | Close: hand back above | 4,000 rpm | 2,500 – 5,500 rpm or Never: Close is paused (OEM sent, the DME opens the flap as it needs) while the live engine speed is above it, and resumed 500 rpm below it. Open and OEM are never paused |
 
 **No engine speed** (armed, a Close limit set, no live engine speed for 5 s): a manual Close
@@ -41,7 +53,7 @@ becomes OEM and stays OEM until Close is pressed again; Drive mode's Eco Pro bec
 Close comes back by itself once a live engine speed below the limit is back. Demo data never
 counts as an engine speed. Tests: `kit/tools/test_live_adjustments_exhaust.js`.
 
-## Tuned DME: BM3 and MHD
+## Tuned DME: BM3, MHD and MG Flasher
 
 Engine Map, Burbles, Active Sound and Max Cooling are **not BMW jobs**: the tuner's code in
 the DME handles them. Pick the tuning software the car runs in Settings, *Tuning software*,
@@ -50,7 +62,8 @@ command — and no extra tab appears. Code: `tune.js`.
 
 | Tab | BM3 | MHD |
 |---|---|---|
-| Engine Map | maps 1–4, memory write, confirmed by read-back | `2F 01 <map-1>`, accepted on the DME's echo |
+| Exhaust Flap | BMW's job, as without a tune | `2F 02 <0 OEM, 1 open, 2 closed>`, read back; BMW's job when the DME doesn't have it |
+| Engine Map | maps 1–4, memory write, confirmed by read-back | `2F 01 <map-1>`, accepted on the DME's echo, read back; each map's fuel and power, or the tune's name |
 | Burbles | aggression 0–12 in 0.5 steps, read-back, Off | — |
 | Active Sound | ASD on / off (`2E 5FFD 00` / `01`), accepted, not read back | — |
 | Max Cooling | — | `2F 03 01` / `2F 03 00`, accepted on the echo; **On only with the engine running** (live engine speed over 500 rpm, demo data never counts); Off always |
@@ -65,8 +78,31 @@ independent of and unaffiliated with bootmod3.
 **MHD** commands come from captures a1-mapping attached to PR #23. MHD's own marker sits at a
 ROM-dependent address (`0x807FF750` in that capture; another MG1 answered `7F 23 72` there),
 so it is not read: a press counts only when the DME echoes it back. An untuned DME refuses it
-and the tab says *Not available on this car*. No read-back of the active map is known, so the
-screen says *accepted*, never *confirmed*.
+and the tab says *Not available on this car*.
+
+The flap and the active map are read from the DME's memory (`mhd.js`), so both show without pressing anything (the map
+while its tab is on screen with the ignition on):
+`23 24 B0 00 60 E5 00 01` (flap: 0 OEM, 1 open, 2 closed) and `23 24 B0 00 60 FD 00 01` (map - 1). They are only read
+when the DME's software list (`22 F1 01`) names `00005C64` or `00005D55`. With other software, or when the DME refuses
+the read, nothing is selected until something is pressed. One car (`00005D55`) answered both; that they follow a change
+in MHD's menu is not confirmed yet.
+
+The map tab also shows what each map is for. Once the active map has been read, the DME is asked for the tune's name
+(`31 01 02 05` and the calibration's entry of `22 F1 01`: its info text, the name in the last 64 bytes), once each time
+the app is opened. An MHD multi-map names the fuel and power of its four maps, shown under them; for a single map or a
+custom tune the name itself is shown. Read on one car with an MHD Stage 1 multi-map.
+
+**MG Flasher** (experimental; Custom Code 6.9 and later): Engine Map only, map 1 to 5 = slot 0 to 4. The command is
+`2E 69 45 <slot> <sum of the three bytes>`, as published in
+[mlurker/bmw-idrive7-advokat](https://github.com/mlurker/bmw-idrive7-advokat), sent as tester `F4`. **It has not been seen
+working from the head unit yet**: that project's changelog tells of a car that refused every write sent as the head unit's own
+`F2` (`7F 2E 69`). The active map isn't read back: only `6E 69 45` selects a map, and after a refusal or no answer the page
+says that it may not have changed. A busy DME is asked again for 2 s. Independent of and unaffiliated with MG Flasher.
+
+**V8 and V12: no map or burbles changes** (`one_unit.js`, all three tunes). They have two engine units, `0x12` and `0x13`,
+one for each bank, and the commands here go to `0x12` only. Before the first change after a start the app makes sure there is only one: the DME's
+index (`22 F1 50`) has to be one of BMW's single units, `0x13` has to stay silent twice, and the DME has to answer
+again after that. Whatever isn't certain is not sent, and the tab says why.
 
 **Validated on a car** (one MG1 with MHD multi-map): Engine Map and Max Cooling work from the
 app. Over ENET, `2F 01 01` was echoed and the engine note changed (map 2), and `2F 01 02` made
@@ -79,7 +115,7 @@ until the PIN is entered (one PIN, one unlock for both). Turned on, it asks for 
 5 wrong PINs block it for 60 s. Turning the setting off asks for the PIN first. Only a salted hash is saved
 (`mapPinCode`). Forgot it: delete the app's `settings.json` or reinstall the app.
 
-**Other tuning software** (MG Flasher and others): add a choice to the `tuner` setting in
+**Other tuning software**: add a choice to the `tuner` setting in
 `app.json`, its tabs to `FEATURES` in `tune.js` and its commands there, with a test case in
 `kit/tools/test_live_adjustments.js`. Contributions from owners who can capture the commands
 on their own car are welcome; please test in the live emulator (`node kit/tools/emu.js
@@ -226,6 +262,6 @@ Review the rest of the app log for personal information before sharing it.
 
 ```sh
 python3 kit/tools/build.py live_adjustments
-node kit/tools/test_live_adjustments.js     # in-memory DMEs: off / MHD / BM3 / wrong tune / untuned; in-memory DSC: xDrive
+node kit/tools/test_live_adjustments.js     # in-memory DMEs: off / MHD / BM3 / MG Flasher / wrong tune / untuned; in-memory DSC: xDrive
 node kit/tools/test_bm3_protocol.js         # BM3 protocol and ROM profiles
 ```

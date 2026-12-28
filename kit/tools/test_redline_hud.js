@@ -365,8 +365,8 @@ for (let t = 0; t < Hud.DEMO_MS * 3; t += 37) {
         && HS.turnOf({ activeFunctionIndicateDirection: 'ANKUENDIGUNGSBLINKEN' }) === null, 'turn signals by shortened names (#330, #331: iDrive 8): the side from the name or the stalk');
     let t = 1000;
     const lines = [], ind = HS.start({ log: { info: (l) => lines.push(l) }, now: () => t }), h = ind.handlers();
-    ok(Object.keys(h).sort().join() === 'de.bmw.body.Light,de.bmw.chassis.VehicleStabilizationManagement,de.bmw.dass.driverassistanceapplications.LateralCollisionAvoidance,de.bmw.infotainment.vehicle.CDS2', 'its four interfaces, merged into the app\'s one watch each (main.js)');
-    Object.keys(h).forEach((i) => ok(spec.signals[i] && Object.keys(h[i]).every((f) => spec.signals[i][f]), i + ': in app.json'));
+    ok(Object.keys(h).sort().join() === 'de.bmw.body.Light,de.bmw.chassis.VehicleStabilizationManagement,de.bmw.dass.driverassistanceapplications.LateralCollisionAvoidance,de.bmw.infotainment.KombiIF,de.bmw.infotainment.vehicle.CDS2', 'its five interfaces, merged into the app\'s one watch each (main.js)');
+    Object.keys(h).forEach((i) => ok(spec.signals[i] && Object.keys(h[i]).every((f) => spec.signals[i][f] || (spec.signals[i]._broadcasts || []).indexOf(f) >= 0), i + ': in app.json'));
     ok(HS.viewOf(ind.value(), t) === null, 'nothing on: nothing drawn');
     h['de.bmw.body.Light'].StatusFunctionsIndicators({ activeFunctionIndicateDirection: 'DAUERBLINKEN_LINKS' });
     let w = HS.viewOf(ind.value(), t);
@@ -432,6 +432,16 @@ for (let t = 0; t < Hud.DEMO_MS * 3; t += 37) {
         let gap = 0; for (let y = 0; y < HS.SH; y++) { const i = (y * st.w + st.w - 9) * 4; if (bc.d[i + 3]) gap++; }
         ok(red > 60 && gap === 0, 'the urgent warning red, clear of the arrow (' + red + ' px)');
         ok(HS.viewKey(bw) !== HS.viewKey(Object.assign({}, bw, { blindR: 'acute' })), 'a change of warning is sent');
+        // the mirror lamps' own request: a car that sends no status (#331, a G20 LCI)
+        const mv = {}, mi = HS.start({ log: { info: () => {} }, now: () => 1000, settings: { get: (k) => mv[k], set: (k, x) => { mv[k] = x; } } }), MB = mi.handlers()['de.bmw.dass.driverassistanceapplications.LateralCollisionAvoidance'];
+        const lamps = (l, r) => { MB.requestWarningSteeringWheelExteriorMirror({ requestExteriorMirrorDisplayWarningLeftHand: l, requestExteriorMirrorDisplayWarningRightHand: r }); const x = mi.value(); return [x.blindL, x.blindR].join(); };
+        ok(lamps(15, 15) === ',' && lamps(1, 1) === ',' && mv.hudBlindSeen === undefined, 'mirror lamps: no value, or never seen off: no bars');
+        ok(lamps(0, 0) === ',' && mv.hudBlindSeen === undefined && lamps(1, 0) === 'warn,' && mv.hudBlindSeen === true && lamps(0, 2) === ',acute' && lamps(0, 9) === ',' && lamps(15, 15) === ',', 'mirror lamps: each side by its number, an unknown one nothing');
+        lamps(1, 0); MB.lateralCollisionAvoidanceQualifiers({ qualifierLaneChangeWarning: 9, statusLaneChangeWarning: { statusLaneChangeWarningLeft: 2, statusLaneChangeWarningRight: 0 } });
+        ok(mi.value().blindL === 'acute' && lamps(0, 0) === 'acute,', 'both messages: the more urgent one, neither clears the other');
+        ok(mi.blindSent() === true, 'a car that sends it: not read from the body controller');
+        MB.requestWarningSteeringWheelExteriorMirror(null);
+        ok((() => { const e = spec.signals['de.bmw.dass.driverassistanceapplications.LateralCollisionAvoidance']; return e.lateralCollisionAvoidanceQualifiers === 's' && e._broadcasts.indexOf('requestWarningSteeringWheelExteriorMirror') >= 0; })(), 'the app asks for both: a field and an event');
         ok(spec.settings.some((x) => x.key === 'hudIndBlind' && x.default === true && x.when.hudBlindSeen) && spec.settings.some((x) => x.key === 'hudBlindSeen' && x.hidden), 'Settings: on by default, only on a car that has it');
     }
     // where: under the tach, clear of BMW's speed and the directions' corner, at the default place and moved
@@ -477,6 +487,88 @@ for (let t = 0; t < Hud.DEMO_MS * 3; t += 37) {
     ok(HS.viewOf(null, t1405, mid('clock', { hudClockUnit: '12' })).clock === '2:05' && HS.clockOf(new Date(2026, 0, 1, 0, 7).getTime(), true) === '12:07' && HS.clockOf(new Date(2026, 0, 1, 9, 30).getTime(), false) === '09:30', '12 h and 24 h');
     ok(HS.viewKey(HS.viewOf(null, t1405, mid('clock'))) !== HS.viewKey(HS.viewOf(null, t1405 + 60000, mid('clock'))), 'the next minute: drawn again');
     ok(mid('clock').w === HS.SW + HS.CLOCK_W && mid('clock', { hudIndGap: 'close' }).w === 100 + HS.CLOCK_W, 'Time: the strip wider by its room');
+    // the time and the outside temperature (#323, shakhid)
+    {
+        const ct = (o, out) => HS.viewOf(null, t1405, mid('clocktemp', o), { outside: out });
+        ok(ct({}, 7.5).clock === '14:05' && ct({}, 8.5).temp === '+8.5\u00b0' && !ct({}, 7.5).cold && ct({}, -12).temp === '-12.0\u00b0' && ct({}, -12).cold && ct({ hudTempUnit: 'f' }, 10).temp === '50\u00b0' && ct({}, 0).temp === '0.0\u00b0', 'Time and temperature: as the cluster writes it, in the unit set, cold marked');
+        ok(ct({}, null).temp === null && ct({}, null).clock === '14:05' && HS.viewKey(ct({}, 7)) !== HS.viewKey(ct({}, 8)), 'Time and temperature: not known, the time alone; a new one is drawn');
+        ['close', 'normal', 'wide'].forEach((gp) => {
+            const sx = mid('clocktemp', { hudIndGap: gp }), c = new Canvas(sx.w, sx.h); HS.draw(c, HS.viewOf(null, t1405, sx, { outside: -12.5 }), sx);
+            let lo = sx.w, hi = 0; for (let y = 0; y < sx.h; y++) for (let x = 0; x < sx.w; x++) if (c.d[(y * sx.w + x) * 4 + 3]) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
+            ok(lo > 32 && hi < sx.w - 33 && Math.abs(lo + hi - sx.w) <= 4, 'Time and temperature, gap ' + gp + ': centred, clear of the arrows (' + lo + '..' + hi + ' of ' + sx.w + ')');
+        });
+    }
+    // the temperature below the time, and their size (#323, shakhid)
+    {
+        const box = (o, out) => {
+            const m = o.m || 'clockunder', sx = mid(m, o), c = new Canvas(sx.w, sx.h); HS.draw(c, HS.viewOf(null, t1405, sx, { outside: out }), sx);
+            const rows = []; let lo = sx.w, hi = 0;
+            for (let y = 0; y < sx.h; y++) { let n = 0; for (let x = 0; x < sx.w; x++) if (c.d[(y * sx.w + x) * 4 + 3]) { n++; lo = Math.min(lo, x); hi = Math.max(hi, x); } rows.push(n); }
+            const first = rows.findIndex((n) => n), last = sx.h - 1 - rows.slice().reverse().findIndex((n) => n);
+            return { lo, hi, w: sx.w, h: sx.h, first, last, gaps: rows.slice(first, last).filter((n) => !n).length };
+        };
+        ['small', 'normal', 'large'].forEach((z) => ['close', 'wide'].forEach((gp) => {
+            const b = box({ hudIndClockSize: z, hudIndGap: gp }, -12.5);
+            ok(b.lo > 32 && b.hi < b.w - 33 && Math.abs(b.lo + b.hi - b.w) <= 4 && b.first >= 1 && b.last <= b.h - 1 && b.gaps >= 1, 'temperature below the time, ' + z + ', gap ' + gp + ': two lines, clear of the arrows (' + JSON.stringify(b) + ')');
+            const one = box({ m: 'clocktemp', hudIndClockSize: z, hudIndGap: gp }, -12.5);
+            ok(one.lo > 32 && one.hi < one.w - 33 && one.first >= 1 && one.last <= one.h - 2, 'beside it, ' + z + ', gap ' + gp + ': clear of the arrows (' + JSON.stringify(one) + ')');
+        }));
+        // each size plainly bigger than the one before, on both lines (2-3 px more wasn't seen on the glass)
+        ['clockunder', 'clocktemp', 'clock'].forEach((m) => {
+            const hs = ['small', 'normal', 'large'].map((z) => { const q = box({ m: m, hudIndClockSize: z }, 8.5); return q.last - q.first; });
+            ok(hs[1] >= hs[0] * 1.2 && hs[2] >= hs[1] * 1.2, m + ': the sizes far enough apart (' + hs.join(', ') + ' px high)');
+        });
+        const tall = settingsOf({ hudIndMiddle: 'clockunder', hudIndClockSize: 'large' });
+        ok(Hud.signalsPlaceOf(tall).h === HS.styleOf(tall).h && HS.styleOf(tall).h > HS.SH, 'large, two lines: the strip on the HUD as tall as its picture');
+        ok(mid('clockunder').w === mid('clock').w && box({}, null).gaps === 0 && HS.needsOutside('clockunder'), 'no wider than the time alone; not known, the time alone');
+        ok(box({ m: 'clock', hudIndClockSize: 'large' }, null).last - box({ m: 'clock', hudIndClockSize: 'large' }, null).first > box({ m: 'clock' }, null).last - box({ m: 'clock' }, null).first && declared.hudIndClockSize.default === 'normal', 'larger: taller; a setting, normal by default');
+    }
+    // the range (#323, shakhid): alone or below the time, km or miles, nothing without a value
+    {
+        const ri = HS.start({ log: { info: () => {} }, now: () => 1000 }), K = ri.handlers()['de.bmw.infotainment.KombiIF'];
+        const at = (m, o) => HS.viewOf(ri.value(), t1405, mid(m, o));
+        ok(at('range') === null && at('clockrange').range === null, 'range not known: nothing, or the time alone');
+        [4095, 65535, -1, undefined, 'x'].forEach((r) => { K.statusRangeTankStatus({ range: 300 }); K.statusRangeTankStatus({ range: r }); ok(ri.value().range === null, 'range ' + r + ': no value'); });
+        K.statusRangeTankStatus(null);
+        K.statusRangeTankStatus({ range: 452 });
+        ok(at('range').range === '452 km' && at('range', { speedUnit: 'mph' }).range === '281 mi' && at('clockrange').clock === '14:05' && at('clock').range === null, 'range: km, or miles as the speed');
+        K.statusRangeTankStatus({ range: 0 }); ok(at('range').range === '0 km', 'an empty tank: 0, not nothing');
+        K.statusRangeTankStatus({ range: 1250 });
+        ok(HS.viewKey(at('range')) !== HS.viewKey(at('range', { speedUnit: 'mph' })), 'a new range is drawn');
+        ['small', 'normal', 'large'].forEach((z) => ['close', 'normal', 'wide'].forEach((gp) => ['range', 'clockrange'].forEach((m) => {
+            const o = { hudIndClockSize: z, hudIndGap: gp }, sx = mid(m, o), c = new Canvas(sx.w, sx.h); HS.draw(c, at(m, o), sx);
+            let lo = sx.w, hi = 0, top = sx.h, bot = 0; for (let y = 0; y < sx.h; y++) for (let x = 0; x < sx.w; x++) if (c.d[(y * sx.w + x) * 4 + 3]) { lo = Math.min(lo, x); hi = Math.max(hi, x); top = Math.min(top, y); bot = Math.max(bot, y); }
+            ok(lo > 32 && hi < sx.w - 33 && Math.abs(lo + hi - sx.w) <= 4 && top >= 1 && bot <= sx.h - 2, m + ', ' + z + ', gap ' + gp + ': clear of the arrows (' + [lo, hi, sx.w, top, bot, sx.h].join() + ')');
+        })));
+    }
+    // the blind spot marks' own look, size and place (#323): the arrows stay where they were, everything on the scene
+    {
+        const seen = (o) => settingsOf(Object.assign({ hudBlindSeen: true }, o));
+        // the lit left arrow's box on the scene, and the marks'
+        const look = (o) => {
+            const s = seen(o), st = HS.styleOf(s), r = Hud.signalsPlaceOf(s, st), c = new Canvas(st.w, st.h), k = r.w / st.w;
+            HS.draw(c, { left: true, right: false, turn: 'left', blindL: 'warn', blindR: 'acute' }, st);
+            const box = (test) => { let a = [1e9, 1e9, -1, -1]; for (let y = 0; y < st.h; y++) for (let x = 0; x < st.w; x++) { const i = (y * st.w + x) * 4; if (c.d[i + 3] > 200 && test(c.d[i], c.d[i + 1], c.d[i + 2])) a = [Math.min(a[0], x), Math.min(a[1], y), Math.max(a[2], x), Math.max(a[3], y)]; } return a.map((v, i) => (i % 2 ? r.y : r.x) + v * k); };
+            return { st, r, arrow: box((R, G, B) => G > 200 && R < 100), left: box((R, G) => R > 240 && G > 150), right: box((R, G) => R > 240 && G < 80) };
+        };
+        const d = look({});
+        ok(d.st.w === HS.SW + 24 && d.st.h === HS.SH, 'the marks by default: the strip as before');
+        [{ hudIndBlindGap: 60 }, { hudIndBlindY: -60 }, { hudIndBlindY: 60 }, { hudIndBlindSize: 200 }, { hudIndBlindLook: 'triangle' }, { hudIndBlindLook: 'triangle', hudIndBlindSize: 150, hudIndBlindGap: 40, hudIndBlindY: -40 },
+            { hudIndBlindGap: 50, hudIndSize: 150, ref: { hudIndSize: 150 } }].forEach((o) => {
+            const ref = look(o.ref || {}), q = look(o), n = JSON.stringify(o);
+            ok(q.arrow.every((v, i) => Math.abs(v - ref.arrow[i]) <= 2), n + ': the arrow stays (' + q.arrow.map(Math.round) + ' / ' + ref.arrow.map(Math.round) + ')');
+            ok(q.left[2] > 0 && q.right[2] > 0 && q.left[2] < q.arrow[0], n + ': both marks drawn, clear of the arrow');
+        });
+        ok(look({ hudIndBlindGap: 60 }).left[0] < d.left[0] - 50 && look({ hudIndBlindGap: 60 }).right[2] > d.right[2] + 50, 'apart: both sides move out');
+        ok(look({ hudIndBlindY: -40 }).left[1] < d.left[1] - 35 && look({ hudIndBlindY: 40 }).left[3] > d.left[3] + 35, 'up and down');
+        let off = 0, n = 0;
+        ['close', 'wide'].forEach((g) => ['hold', 'clocktemp', 'clockrange'].forEach((m) => ['bar', 'triangle'].forEach((l) => [50, 100, 200].forEach((z) => [50, 200].forEach((bz) => [0, 160].forEach((bg) => [-100, 0, 100].forEach((by) => [-400, 0, 400].forEach((x) => {
+            const s = seen({ hudIndGap: g, hudIndMiddle: m, hudIndClockSize: 'large', hudIndBlindLook: l, hudIndSize: z, hudIndBlindSize: bz, hudIndBlindGap: bg, hudIndBlindY: by, hudIndX: x }), st = HS.styleOf(s), r = Hud.signalsPlaceOf(s, st);
+            n++; if (!(r.x >= 0 && r.y >= 0 && r.x + r.w <= 800 && r.y + r.h <= 480 && r.w === Math.min(800, Math.round(st.w * z / 100)) && st.w === Math.round(st.w) && st.h === Math.round(st.h))) off++;
+        }))))))));
+        ok(off === 0, 'every size and place of the marks: the picture on the scene (' + n + ' cases, ' + off + ' off)');
+        ok(['hudIndBlindLook', 'hudIndBlindSize', 'hudIndBlindGap', 'hudIndBlindY'].every((k) => Hud.PROFILE_KEYS.indexOf(k) >= 0 && declared[k]), 'the marks: each setup\'s own');
+    }
     ok(HS.viewOf(null, 0, mid('frost'), { outside: 3 }).frost === true && HS.viewOf(null, 0, mid('frost'), { outside: 3.5 }) === null
         && HS.viewOf(null, 0, mid('frost'), { outside: null }) === null, 'Snowflake: at ' + HS.FROST_C + ' \u00b0C and colder, nothing warmer or unknown');
     [['clock', null, { hudIndMiddle: 'clock' }], ['frost', { outside: -1 }, { hudIndMiddle: 'frost' }]].forEach(([m, env, o]) => {
@@ -622,6 +714,24 @@ for (let t = 0; t < Hud.DEMO_MS * 3; t += 37) {
             t8 = 3500; b8.value();
             ok(l8.some((l) => /no lamp beat .*0 turn signal repeats/.test(l)), 'none: said, with the repeats counted');
         }
+        // #323 (shakhid, 2.2.5, the first minutes after the start): repeats that don't come: the blink plays on, ends with
+        // the signal, and by itself if even its end is lost; what came late or not is in the log
+        {
+            const lg = [], st = HS.styleOf(settingsOf());
+            let t = 5000;
+            const b = HS.start({ now: () => t, log: { info: (m) => lg.push(m), warn: () => {} } });
+            const h = b.handlers()['de.bmw.body.Light'].StatusFunctionsIndicators2;
+            const sig = (x) => h({ controlIndicateDirection: 'DAUER_BLINKEN_LINKS_EIN', activeFunctionIndicateDirection: x });
+            const flash = () => { sig('DAUERBLINKEN_LINKS'); t += 80; sig('DAUERBLINKEN_LINKS'); t += 560; };
+            for (let i = 0; i < 6; i++) flash();
+            const t0 = t, litAt = (x) => { const w = HS.viewOf(b.value(), x, st); return !!(w && w.left); };
+            ok([0, 1, 2, 3].every((i) => litAt(t0 + i * 640 + 100) && !litAt(t0 + i * 640 + 420)), 'repeats missing: four flashes more in step');
+            ok(!litAt(t0 + 8 * 640 + 100) && HS.untilChange(b.value(), t0 + 12 * 640, st) === null, 'nothing at all from the car: it ends by itself');
+            t = t0 + 3 * 640; flash();
+            sig('BLINKEN_AUS');
+            ok(!litAt(t + 10) && HS.viewOf(b.value(), t + 10, st) === null, 'the signal over: off at once');
+            ok(lg.some((l) => /repeats of a \d+ ms turn signal: 7 came, 0 late .* 3 missing/.test(l)), 'the missing ones in the log: ' + lg.join(' | '));
+        }
         // #323 (shakhid, 2.1.35, just after the car starts): the repeats late by a busy head unit, three of them fitting
         // 561 ms on a car known to blink every 650: the known period plays until 6 flashes say otherwise, nothing saved
         {
@@ -633,7 +743,7 @@ for (let t = 0; t < Hud.DEMO_MS * 3; t += 37) {
             h7.StatusFunctionsIndicators({ activeFunctionIndicateDirection: 'DAUERBLINKEN_RECHTS' }); s7();
             [560, 562].forEach((d) => { t7 += d; s7(); });
             ok(b7.value().edges === 3 && Math.abs((b7.value().beatMs || 0) - 650) < 1, 'rough repeats: 3 bunched flashes keep the period known (' + Math.round(b7.value().beatMs) + ' ms)');
-            ok(b7.value().turnAt === t7, 'and the blink from the last one');
+            ok(Math.abs(b7.value().turnAt - 51300) <= 1 || Math.abs(b7.value().turnAt - 50650) <= 1, 'and its phase: no single message moves it (' + (b7.value().turnAt - 50000) + ' ms)');
             ok(JSON.parse(fs.readFileSync(path.join(dir, 'blink.json'), 'utf8')).ms === 650, 'nothing saved from them');
             // 2.2.1's log (#323): six flashes that agree on 560 in one busy start are still not the car's: nothing taken
             [560, 560, 560].forEach((d) => { t7 += d; s7(); });
@@ -658,6 +768,28 @@ for (let t = 0; t < Hud.DEMO_MS * 3; t += 37) {
                 late.forEach((d, i) => { tl = t0 + i * 650 + d; sl(); });
                 const ph = (bl.value().turnAt - t0) % 650;
                 ok(Math.min(ph, 650 - ph) <= 5, 'late repeats: the blink from the least late (' + Math.round(ph) + ' ms off the car\'s)');
+            }
+            // 2.2.6's log and video (#323): 16 s of a busy start, near half the messages 150 to 460 ms late and some lost, on
+            // a car that blinks every 640 ms: the arrow in step for most of it, the period kept (2.2.6: 38 % wrong, down to 520)
+            {
+                let bad = 0, n = 0, badCalm = 0, nCalm = 0, lo = 9999, hi = 0;
+                for (let seed = 1; seed <= 40; seed++) {
+                    let q = seed * 7919, tb = 0, prev = 0, e = 0; const r = () => (q = (q * 16807) % 2147483647) / 2147483647;
+                    fs.writeFileSync(path.join(dir, 'blink.json'), JSON.stringify({ ms: 640 }));
+                    const bb = HS.start({ dataDir: dir, now: () => tb }), hb = bb.handlers()['de.bmw.body.Light'], ev = [];
+                    for (let i = 0; i < 50; i++) {
+                        const busy = i < 25; if (busy && i && r() < 0.06) continue;
+                        const a = Math.max(prev + 1, 1000 + i * 640 + (busy && r() < 0.5 ? 150 + r() * 310 : r() * 25)); prev = a + 80 + r() * (busy ? 60 : 10); ev.push(a, prev);
+                    }
+                    for (tb = 1000; tb < 33000; tb += 10) {
+                        while (e < ev.length && ev[e] <= tb) { hb.StatusFunctionsIndicators2({ controlIndicateDirection: 'DAUER_BLINKEN_LINKS_EIN', activeFunctionIndicateDirection: 'DAUERBLINKEN_LINKS' }); e++; }
+                        const w = HS.viewOf(bb.value(), tb, HS.styleOf(settingsOf())), wrong = !!(w && w.left) !== (Math.floor((tb - 1000) / 320) % 2 === 0);
+                        if (tb > 17000) { nCalm++; if (wrong) badCalm++; } else if (tb > 2300) { n++; if (wrong) bad++; }
+                    }
+                    lo = Math.min(lo, bb.value().periodMs); hi = Math.max(hi, bb.value().periodMs);
+                }
+                ok(bad / n < 0.25 && badCalm / nCalm < 0.06, 'a busy start: the arrow in step (' + Math.round(100 * bad / n) + ' % off while busy, ' + Math.round(100 * badCalm / nCalm) + ' % after)');
+                ok(lo >= 632 && hi <= 648, 'a busy start: the car\'s period kept (' + lo + ' .. ' + hi + ' ms)');
             }
             // a lamp message (exact): taken at once, as before
             let t8 = 90000;
@@ -1048,7 +1180,7 @@ const labels = (items) => items.map((r) => r.label).join(',');
     // the electric share isn't shown until its scale is known (eDrive doesn't show it either): only logged raw
     // (powerlog.js) so a drive can settle it, on an optional interface
     const kombi = spec.signals['de.bmw.infotainment.KombiIF'];
-    ok(kombi && kombi._optional && Object.keys(kombi).filter((k) => k[0] !== '_').join() === 'statusDisplayElectricalPowerDistribution', 'KombiIF: the power distribution only, optional');
+    ok(kombi && kombi._optional && Object.keys(kombi).filter((k) => k[0] !== '_').join() === 'statusDisplayElectricalPowerDistribution,statusRangeTankStatus', 'KombiIF: the power distribution and the range only, optional');
     ok(!declared.hudShowEShare && !/eShare|ELECTRIC'|PowerDistribution/.test(fs.readFileSync(path.join(APP, 'hud.js'), 'utf8')), 'no electric-share readout');
     // the recovery / power bar: hybrids only; fuel use on any car (2026-11-10)
     {

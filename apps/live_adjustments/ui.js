@@ -55,7 +55,7 @@ function draw(cv, G, t, v, act) {
     // --- state word (big), centered below the figure (no DME/version clutter) ---
     const word = v.confirmed !== 'UNKNOWN' ? v.confirmed : v.requested;
     const col = word === 'OPEN' ? (t.accent2 || '#81c4ff') : word === 'CLOSED' ? (t.crit || '#ef2b2d') : t.text;
-    cv.text(G.nameCase(word), W / 2, bottom - 96, 48, col, { align: 'center', font: 'bold', spacing: 0.3 });
+    cv.text(G.nameCase(word || '–'), W / 2, bottom - 96, 48, col, { align: 'center', font: 'bold', spacing: 0.3 });
 
     // only a genuine safety block speaks up; a timeout / no-answer (car asleep) shows
     // NOTHING, and no "sending…" clutter either.
@@ -133,24 +133,34 @@ function buttonRow(cv, G, t, specs, bottom, bw, busy, keyPrefix) {
     });
 }
 
-/** Engine Map: the active map big, four slot bars, MAP 1-4 (one press switches). */
+/** Engine Map: the active map big, a bar for each map, MAP 1-4 or 1-5 (one press switches). */
 function drawMap(cv, G, t, m, act, bottom) {
     const cy = G.TOP + (bottom - G.TOP - 96) / 2 - 20;
     cv.text(m.map ? 'Map ' + m.map : 'Map –', W / 2, cy + 30, 112, m.map ? t.text : t.dim,
         { align: 'center', font: 'bold', spacing: 0.3 });
     cv.text(m.map ? (m.mapConfirmed ? 'Active map · read from the DME' : 'Selected map · accepted by the DME')
         : 'Pick a map', W / 2, cy + 74, 18, t.dim, { align: 'center', font: 'label', spacing: 0.3 });
-    const pw = 120, pg = 18, px0 = (W - (4 * pw + 3 * pg)) / 2;
-    for (let i = 0; i < 4; i++) {
+    // MHD: each map's fuel and power (or the tune's name) under the bars, which then stand over their buttons
+    const info = m.info || {}, pw = info.maps ? 200 : 120, pg = info.maps ? 26 : 18, n = m.maps || 4, px0 = (W - (n * pw + (n - 1) * pg)) / 2;
+    for (let i = 0; i < n; i++) {
         cv.roundRect(px0 + i * (pw + pg), cy + 96, pw, 8, 4, m.map === i + 1 ? RED(t) : G.withAlpha('#ffffff', 0.12));
     }
+    const label = (s, x, y, i) => cv.text(s, x, y, 21, m.map === i + 1 ? t.text : t.dim, { align: 'center', font: 'label', literal: true });
+    (info.maps || []).forEach((p, i) => {
+        const x = px0 + i * (pw + pg) + pw / 2;
+        label(p.fuel, x, cy + 130, i); label(p.power + ' %', x, cy + 155, i);
+    });
+    if (info.name) label(info.name, W / 2, cy + 130);
     // seen on the owner's MG1 (MHD): the DME flashes the engine light while it changes maps
-    if (m.features && m.features.map && !m.readback) {
-        cv.text('The engine light may flash while the map changes — that is normal', W / 2, cy + 134, 16,
+    if (m.tuner === 'mhd') {
+        cv.text('The engine light may flash while the map changes — that is normal', W / 2, cy + (info.maps ? 182 : info.name ? 160 : 134), 16,
             t.dim, { align: 'center', font: 'label' });
     }
+    if (m.tuner === 'mgf') {
+        cv.text('Experimental · check that the map really changed', W / 2, cy + 134, 16, t.dim, { align: 'center', font: 'label' });
+    }
     noteLine(cv, G, t, m, bottom);
-    buttonRow(cv, G, t, [1, 2, 3, 4].map((n) => ['Map ' + n, act.map && act.map(n), m.map === n]),
+    buttonRow(cv, G, t, Array.from({ length: n }, (_, i) => i + 1).map((k) => ['Map ' + k, act.map && act.map(k), m.map === k]),
         bottom, 200, m.busy, 'la_map');
     return cv;
 }

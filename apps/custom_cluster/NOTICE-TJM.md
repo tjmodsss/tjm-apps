@@ -1,8 +1,8 @@
 # TJM Custom Cluster
 
-Imported into the TJM apps from https://github.com/NamelsMissing/mgu-apps.git (commit 86317454f399), app `custom_cluster`,
+Imported into the TJM apps from https://github.com/NamelsMissing/mgu-apps.git (commit 578389085b6a), app `custom_cluster`,
 "Custom Cluster" by its author (MIT, see LICENSE). TJM changes (2026-11-10): the name
 "TJM Custom Cluster", the TJM icon, vendor and logging id.
 
 Needs on the head unit: cluster-render.
-Updated to the source's commit 86317454f399 on 2026-12-28 (was 325e7222fb39); the TJM changes kept.
+Updated to the source's commit 578389085b6a on 2026-12-29 (was 86317454f399); the TJM changes kept.

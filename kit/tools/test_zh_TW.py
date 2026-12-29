@@ -64,8 +64,9 @@ def main():
         assert spec['version'] == original['version'] + '-zh.tw.1', path
         for key in ('id', 'signals', 'config', 'assets', 'startWidget', 'loggingId'):
             assert spec.get(key) == original.get(key), (path, key)
-        for before, after in zip(original['settings'], spec['settings']):
-            assert (before['key'], before['default']) == (after['key'], after['default']), path
+        for before, after in zip(original.get('settings', []), spec.get('settings', [])):
+            # action rows (e.g. a button) have no default
+            assert (before['key'], before.get('default')) == (after['key'], after.get('default')), path
             assert [o[0] for o in before.get('options', [])] == [o[0] for o in after.get('options', [])], path
         _, ui, strings, _ = build.build_ui(copy.deepcopy(spec), LANGUAGE)
         _, ui8, strings8, _ = build.build_ui(copy.deepcopy(spec), LANGUAGE, 'ID8')
@@ -73,6 +74,11 @@ def main():
         unicode_resources(ui8, strings8, LANGUAGE, 'SID_CN_STATIC8_')
         strings.update(strings8)
         row = credit_name(LANGUAGE)
+        # TJM: apps without a settings page of the kit (no settings, or a canvas that draws its own) carry no credit rows
+        if build.sid(spec['id'], 'REPO_CREDITS_TITLE') not in strings:
+            assert build.sid(spec['id'], row + '_TITLE') not in strings, path
+            count += 1
+            continue
         assert strings[build.sid(spec['id'], row + '_TITLE')] == attribution['settingsTitle'], path
         assert strings[build.sid(spec['id'], row + '_LINK')] == attribution['settingsLink'], path
         assert len(strings) <= 1024, path

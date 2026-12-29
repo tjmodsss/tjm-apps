@@ -37,6 +37,10 @@ revisions = json.loads((root / 'kit/tools/locale-revisions.json').read_text(enco
 # The translation credit ships in Chinese builds only (build.py adds it from kit/localization/credit.zh-CN.json):
 # nothing every package carries (an app's folder, the kit runtime) names the translator.
 for shipped in sorted(list((root / 'apps').rglob('*')) + list((root / 'kit/runtime').rglob('*'))):
+    # TJM: a third-party app's licenses/ folder keeps the licence texts as their authors wrote them (an MIT
+    # copyright line names the translator and must stay)
+    if 'licenses' in shipped.relative_to(root).parts[:3]:
+        continue
     if shipped.is_file() and shipped.suffix in ('.js', '.json', '.py', '.md', '.txt', '.xml'):
         text = shipped.read_text(encoding='utf-8', errors='ignore')
         assert not any(n in text for n in ('JackieZ123430', '小白', '抖音')), shipped

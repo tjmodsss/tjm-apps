@@ -714,8 +714,8 @@ def build(app_id, language='en', preview_only=False):
             continue
         if f.endswith('.js'):
             shutil.copy(os.path.join(adir, f), os.path.join(src, 'javascript', 'app.js' if f == 'main.js' else f))
-        elif f.endswith(('.wasm', '.wad', '_LICENSE.txt')) or f in ('LICENSE', 'NOTICE') or (f.endswith('.png') and f != 'icon.png'):
-            # files the app reads as they are (doom: the game as WebAssembly, its data, its licences)
+        elif f.endswith(('.wasm', '.wad', '.pics', '_LICENSE.txt')) or f in ('LICENSE', 'NOTICE') or (f.endswith('.png') and f != 'icon.png'):
+            # files the app reads as they are (doom: the game as WebAssembly, its data, its licences; Engine Config's pictures)
             shutil.copy(os.path.join(adir, f), os.path.join(src, 'javascript', f))
         elif os.path.isdir(os.path.join(adir, f)) and f in spec.get('codeFolders', []):
             # TJM: a folder of code the app requires (app.json "codeFolders", e.g. Custom HUD's engine/), copied as it is

@@ -48,18 +48,21 @@ count = 0
 table_count = 0
 for manifest in sorted((root / 'apps').glob('*/app.json')):
     original = json.loads(manifest.read_text(encoding='utf-8'))
-    assert not any(s['key'] == 'language' for s in original['settings'])
+    # TJM: a third-party app (NOTICE-TJM.md) may keep its own language setting (DPF Status, Oil Service)
+    own_language = (manifest.parent / 'NOTICE-TJM.md').is_file()
+    assert own_language or not any(s['key'] == 'language' for s in original.get('settings', []))
     keys = {}
     for language in package_languages:
         spec = localize_spec(original, language)
-        assert not any(s['key'] == 'language' for s in spec['settings']), (manifest, language)
+        assert own_language or not any(s['key'] == 'language' for s in spec.get('settings', [])), (manifest, language)
         if language == 'en':
             assert spec == original, 'English must remain the unmodified default package'
         for key in ('id', 'signals', 'config', 'assets'):
             assert original.get(key) == spec.get(key), (manifest, key)
-        assert len(original['settings']) == len(spec['settings'])
-        for a, b in zip(original['settings'], spec['settings']):
-            assert a['key'] == b['key'] and a['default'] == b['default']
+        assert len(original.get('settings', [])) == len(spec.get('settings', []))
+        for a, b in zip(original.get('settings', []), spec.get('settings', [])):
+            # action rows (e.g. a button) have no default
+            assert a['key'] == b['key'] and a.get('default') == b.get('default')
             assert [o[0] for o in a.get('options', [])] == [o[0] for o in b.get('options', [])]
         suffix = '' if language == 'en' else '-' + language.lower().replace('-', '.') + '.' + str(revisions[language])
         assert spec['version'] == original['version'] + suffix, (manifest, language, spec['version'])
@@ -72,18 +75,20 @@ for manifest in sorted((root / 'apps').glob('*/app.json')):
         credit_title = build.sid(spec['id'], 'CN_CREDITS_TITLE')
         credit_link = build.sid(spec['id'], 'CN_CREDITS_LINK')
         cn = {k for k in strings if k.endswith('_CN_CREDITS_TITLE') or k.endswith('_CN_CREDITS_LINK')}
-        if language == 'zh-CN':
+        # TJM: apps without a settings page of the kit (no settings, or a canvas that draws its own) carry no credit rows
+        has_page = build.sid(spec['id'], 'REPO_CREDITS_TITLE') in strings
+        if language == 'zh-CN' and has_page:
             assert cn == {credit_title, credit_link}
             assert strings[credit_title] == credit['settingsTitle']
             assert strings[credit_link] == credit['settingsLink']
         else:
             assert not cn
         other = translation_credit(language) if language != 'zh-CN' else None
-        if other:
+        if other and has_page:
             title, link = build.sid(spec['id'], credit_name(language) + '_TITLE'), build.sid(spec['id'], credit_name(language) + '_LINK')
             assert strings[title] == other['settingsTitle'] and strings[link] == other['settingsLink'], (manifest, language)
             assert all('JackieZ123430' not in v and '小白' not in v and '抖音' not in v for v in strings.values())
-        assert any('github.com/cauliflowermossgrape/idrive7-apps' in v for v in strings.values())
+        assert not has_page or any('github.com/cauliflowermossgrape/idrive7-apps' in v for v in strings.values())
         # build.py writes this fixed bundle to each of the 33 HMI locale files.
         tables = {hmi_locale: dict(strings) for hmi_locale in build.LANGS}
         assert len(tables) == 33
@@ -95,7 +100,7 @@ for manifest in sorted((root / 'apps').glob('*/app.json')):
         table_count += len(tables)
         def visit(obj):
             if isinstance(obj, dict):
-                assert obj.get('name') != 'SET_LANGUAGE', (manifest, language, 'language selector')
+                assert own_language or obj.get('name') != 'SET_LANGUAGE', (manifest, language, 'language selector')
                 if obj.get('type') == 'StringId': assert obj['value'] in strings, (manifest, obj)
                 if obj.get('type') == 'Text' and isinstance(obj.get('value'), str): assert obj['value'] == ''
                 for value in obj.values(): visit(value)
@@ -105,10 +110,10 @@ for manifest in sorted((root / 'apps').glob('*/app.json')):
         keys[language] = set(strings)
         count += 1
     ru_credit = {build.sid(original['id'], credit_name('ru') + '_TITLE'), build.sid(original['id'], credit_name('ru') + '_LINK')}
-    assert keys['ru'] - keys['en'] == (ru_credit if translation_credit('ru') else set()), (manifest, 'Russian adds only its credit rows')
+    assert keys['ru'] - keys['en'] == (ru_credit if translation_credit('ru') and has_page else set()), (manifest, 'Russian adds only its credit rows')
     assert keys['en'] <= keys['ru']
-    assert keys['zh-CN'] - keys['en'] == {build.sid(original['id'], 'CN_CREDITS_TITLE'),
-                                           build.sid(original['id'], 'CN_CREDITS_LINK')}
+    assert keys['zh-CN'] - keys['en'] == ({build.sid(original['id'], 'CN_CREDITS_TITLE'),
+                                           build.sid(original['id'], 'CN_CREDITS_LINK')} if has_page else set())
     assert keys['en'] <= keys['zh-CN']
 try:
     unicode_resources({}, {'SID_TEST_%d' % n: '' for n in range(769)}, 'en')
